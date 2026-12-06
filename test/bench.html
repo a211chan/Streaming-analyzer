@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Streaming Analyzer — 配信の無いページの負荷</title>
+<link rel="stylesheet" href="hls.css">
+</head>
+<body>
+
+<h1>配信の無いページの負荷（#8）</h1>
+<p>
+  fetch と XMLHttpRequest で小さなファイルを繰り返し取得し、1回あたりの時間を測ります。<br>
+  拡張あり・なしで同じページを開いて比べてください。結果は <code>window.__bench</code> にも入ります。
+</p>
+<p><button id="run">計測する</button></p>
+<pre id="log">待機中</pre>
+<script src="bench.js"></script>
+</body>
+</html>

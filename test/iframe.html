@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Streaming Analyzer — iframe 内の配信</title>
+<link rel="stylesheet" href="hls.css">
+</head>
+<body>
+
+<h1>iframe 内の配信（#8）</h1>
+<p>
+  別オリジン（<code>127.0.0.1</code>）の iframe の中で HLS と WebRTC を再生します。<br>
+  トップのページ（<code>localhost</code>）の右上に小窓が出て、ホスト名が <code>127.0.0.1:8732</code> になっていれば成功です。
+</p>
+<iframe id="f" width="720" height="560" allow="autoplay; fullscreen"></iframe>
+<script src="iframe.js"></script>
+</body>
+</html>
