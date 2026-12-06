@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Streaming Analyzer — WebRTC と HLS の同時検出</title>
+<link rel="stylesheet" href="hls.css">
+<script src="vendor/hls.min.js"></script>
+</head>
+<body>
+
+<h1>WebRTC と HLS の同時検出</h1>
+<p>
+  1ページで HLS（hls.js）と WebRTC（ループバック）を同時に再生します。<br>
+  小窓に「WebRTC / HLS」のタブが出て、最初に検出したほうが選ばれていれば成功です（#7, #8）。
+</p>
+
+<video id="v" controls muted playsinline></video>
+<div id="levels"></div>
+<canvas id="src" width="640" height="360" hidden></canvas>
+<video id="dst" autoplay muted playsinline width="320"></video>
+<div id="log">初期化中...</div>
+
+<script src="hls-player.js"></script>
+<script src="webrtc-loopback.js"></script>
+</body>
+</html>

@@ -1,20 +1,207 @@
 /*
  * Streaming Analyzer — HLS コレクターの定義（ISOLATED world / 拡張ページ）
  *
- * docs/architecture.md §3.2 の契約に沿う。表示項目・しきい値・sanitize・
- * 行の組み立て・レポート判定は #7 で旧 HLS-analyzer から移植する。
+ * docs/architecture.md §3.2 の契約に沿う。旧 HLS-analyzer v1.0.0 から移植（#7）。
+ *   defaults   : 旧 src/common/config.js の fields / thresholds
+ *   sanitize   : 旧 src/content/bridge.js の検証（既知のフィールドだけを写し取って作り直す）
+ *   exportCols : 旧 src/common/export.js の CSV / JSON の列（並びは変えていない）
+ *   ui         : 旧 src/options/options.js の表示項目・しきい値のラベル
+ *
+ * 小窓の描画は view.js、AI 向けの説明は ai.js、レポート判定は #5 で移植する。
  */
 (() => {
+  'use strict';
+
+  /*
+   * ページ側は同じ world から偽のメトリクスを postMessage できる。信用せず、
+   * 既知のフィールドだけを写し取って作り直す（players の上限・文字列長の制限も同じ理由）。
+   */
+  const MAX_PLAYERS = 8;
+  const MAX_STR = 64;
+
+  function str(v, max = MAX_STR) {
+    return typeof v === 'string' && v ? v.slice(0, max) : null;
+  }
+
+  function num(v) {
+    return typeof v === 'number' && Number.isFinite(v) ? v : null;
+  }
+
+  function bool(v) {
+    return typeof v === 'boolean' ? v : null;
+  }
+
+  const STATES = new Set(['playing', 'paused', 'stalled', 'frozen', 'ended']);
+
+  function netRow(n) {
+    if (!n || typeof n !== 'object') return null;
+    return {
+      live: bool(n.live),
+      targetDur: num(n.targetDur),
+      segDur: num(n.segDur),
+      variantIndex: num(n.variantIndex),
+      variantCount: num(n.variantCount),
+      variantBps: num(n.variantBps),
+      variantRes: str(n.variantRes, 24),
+      codecs: str(n.codecs, 64),
+      switches: num(n.switches),
+      cached: bool(n.cached),
+      repeat: bool(n.repeat),
+      downloadBps: num(n.downloadBps),
+      segKind: n.segKind === 'init' || n.segKind === 'segment' ? n.segKind : null,
+      segBytes: num(n.segBytes),
+      segMs: num(n.segMs),
+      headroom: num(n.headroom),
+      plReloadSec: num(n.plReloadSec),
+      errors: num(n.errors),
+    };
+  }
+
+  function playerRow(p) {
+    if (!p || typeof p !== 'object') return null;
+    const id = str(p.id, 32);
+    if (!id) return null;
+    return {
+      id,
+      state: STATES.has(p.state) ? p.state : 'unknown',
+      w: num(p.w),
+      h: num(p.h),
+      fps: num(p.fps),
+      bufferSec: num(p.bufferSec),
+      latencySec: num(p.latencySec),
+      stalls: num(p.stalls),
+      stallSec: num(p.stallSec),
+      stallDelta: num(p.stallDelta),
+      freezes: num(p.freezes),
+      freezeSec: num(p.freezeSec),
+      freezeDelta: num(p.freezeDelta),
+      visible: bool(p.visible),
+      droppedPct: num(p.droppedPct),
+    };
+  }
+
+  /** inject.js の stats ペイロード { net, players } を作り直す。不正な形なら null（bridge が捨てる） */
+  function sanitizePayload(raw) {
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.players)) return null;
+    const net = netRow(raw.net);
+    if (!net) return null;
+    return { net, players: raw.players.slice(0, MAX_PLAYERS).map(playerRow).filter(Boolean) };
+  }
+
+  // ------------------------------------------------------------ エクスポートの列
+
+  const { round, localStamp } = globalThis.SA.exportFmt;
+  const tf = (v) => (v == null ? '' : v ? 'true' : 'false');
+  /** [列名, (meta, sample) => 値]。旧 HLS-analyzer と同じ並び・同じ表記 */
+  const EXPORT_COLS = [
+    ['time_local', (m, s) => localStamp(s.t)],
+    ['time_iso', (m, s) => new Date(s.t).toISOString()],
+    ['host', (m) => m.host],
+    ['frame', (m) => m.frame],
+    ['mode', (m, s) => (s.live === true ? 'LIVE' : s.live === false ? 'VOD' : '')],
+    ['state', (m, s) => s.state],
+    ['width', (m, s) => s.w],
+    ['height', (m, s) => s.h],
+    ['fps', (m, s) => round(s.fps, 1)],
+    ['variant_index', (m, s) => (s.variantIndex != null ? s.variantIndex + 1 : null)],
+    ['variant_count', (m, s) => s.variantCount],
+    ['variant_bps', (m, s) => s.variantBps],
+    ['variant_resolution', (m, s) => s.variantRes],
+    ['codecs', (m, s) => s.codecs],
+    ['variant_switches', (m, s) => s.switches],
+    ['buffer_sec', (m, s) => round(s.bufferSec, 2)],
+    ['headroom', (m, s) => round(s.headroom, 2)],
+    ['download_bps', (m, s) => round(s.downloadBps, 0)],
+    // init（#EXT-X-MAP）は尺を持たない。segment_duration_sec が空の行を見分けるため
+    ['segment_kind', (m, s) => s.segKind],
+    ['segment_bytes', (m, s) => s.segBytes],
+    ['segment_download_ms', (m, s) => round(s.segMs, 0)],
+    ['segment_duration_sec', (m, s) => round(s.segDur, 3)],
+    ['target_duration_sec', (m, s) => s.targetDur],
+    ['live_latency_sec', (m, s) => round(s.latencySec, 2)],
+    ['stall_count', (m, s) => s.stalls],
+    ['stall_total_sec', (m, s) => round(s.stallSec, 2)],
+    ['freeze_count', (m, s) => s.freezes],
+    ['freeze_total_sec', (m, s) => round(s.freezeSec, 2)],
+    ['visible', (m, s) => tf(s.visible)],
+    ['dropped_pct', (m, s) => round(s.droppedPct, 3)],
+    // キャッシュ由来の行は回線の実力を表さない。true の行は DL速度・余裕度の評価から外す
+    ['from_cache', (m, s) => tf(s.cached)],
+    // 2回目以降の取得（VOD の巡回監視など）。キャッシュを判定できない配信での代替
+    ['segment_repeat', (m, s) => tf(s.repeat)],
+    ['playlist_reload_sec', (m, s) => round(s.plReloadSec, 2)],
+    ['http_errors', (m, s) => s.errors],
+  ];
+
+  // ------------------------------------------------------------ 設定画面の表示
+
+  const FIELD_LABELS = {
+    variant: 'variant（バリアントと宣言ビットレート）',
+    codec: 'codec（コーデック）',
+    resolution: '解像度（実際に再生中のもの）',
+    fps: 'FPS',
+    buffer: 'buffer（バッファ長）',
+    headroom: '余裕度（セグメント尺 ÷ DL時間）',
+    download: 'DL速度（実測スループット）',
+    segment: 'segment（直近セグメントのサイズとDL時間）',
+    latency: 'ライブ遅延',
+    stall: 'stall（リバッファ）',
+    freeze: 'フリーズ（バッファがあるのに絵が止まる）',
+    dropped: 'ドロップフレーム率',
+    switches: 'バリアント切替回数',
+    errors: 'HTTPエラー件数',
+    reload: 'プレイリスト再読込間隔',
+  };
+
+  /** しきい値の行定義 [キー, 表示名, 単位, 補足]。dir は defaults 側の仕様で、ここでは表示のみ */
+  const THRESHOLDS = [
+    ['bufferSec', 'buffer', '秒', 'バッファ長。痩せると stall する。HLS におけるジッターバッファ相当'],
+    ['headroom', '余裕度', '倍', 'セグメント尺 ÷ ダウンロード時間。1.0 を割ると再生に追いつかず必ず stall する'],
+    ['droppedPct', 'ドロップ', '%', 'デコードしたが表示を捨てたフレームの割合'],
+    ['latencySec', 'ライブ遅延', '秒', 'ライブ端からの距離。LIVE のときのみ意味がある'],
+    ['stall', 'stall', '回', '直近1サンプルでの stall 増分（累積値ではない）'],
+    ['freeze', 'フリーズ', '回', 'バッファは足りているのにデコードが進まなかった回数の増分。タブが非表示のときは数えない'],
+    ['errors', 'HTTPエラー', '件', '直近1サンプルでの HTTP エラー増分（累積値ではない）'],
+  ];
+
   globalThis.SA.registry.register({
     id: 'hls',
     label: 'HLS',
     defaults: {
-      fields: {},
-      thresholds: {},
+      /** 表示項目。false にすると小窓から消える */
+      fields: {
+        variant: true,
+        codec: true,
+        resolution: true,
+        fps: true,
+        buffer: true,
+        headroom: true,
+        download: true,
+        segment: true,
+        latency: true,
+        stall: true,
+        freeze: true,
+        dropped: true,
+        switches: true,
+        errors: true,
+        reload: true,
+      },
+      /*
+       * しきい値。HLS には「低いほど悪い」指標がある（バッファ長・余裕度）。
+       * dir: 'below' がその向きを表す。dir は仕様なので設定画面からは変更できない。
+       */
+      thresholds: {
+        bufferSec: { dir: 'below', warn: 5, crit: 2 },
+        headroom: { dir: 'below', warn: 2, crit: 1 },
+        droppedPct: { dir: 'above', warn: 1, crit: 5 },
+        latencySec: { dir: 'above', warn: 30, crit: 60 },
+        stall: { dir: 'above', warn: 1, crit: 2 },
+        freeze: { dir: 'above', warn: 1, crit: 2 },
+        errors: { dir: 'above', warn: 1, crit: 1 },
+      },
     },
-    /** MAIN world から来た値を既知の形に作り直す。#7 で実装するまでは何も通さない */
-    sanitize(_raw) {
-      return null;
-    },
+    sanitize: sanitizePayload,
+    exportCols: EXPORT_COLS,
+    ui: Object.freeze({ fieldLabels: FIELD_LABELS, thresholds: THRESHOLDS }),
   });
 })();
