@@ -38,6 +38,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true; // 非同期で応答する
   }
 
+  if (msg.type === 'report') {
+    openReport(msg, sender).then(sendResponse);
+    return true;
+  }
+
   const tabId = sender.tab?.id;
 
   // 小窓の ⧉ から。ログウィンドウでこのタブを映す
@@ -62,6 +67,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // 報告元フレーム自身にも返す（iframe 内のプレーヤーが全画面になったとき用）
   if (sender.frameId) send(tabId, payload, sender.frameId);
 });
+
+/*
+ * 小窓から品質レポートを開く（#5）。行は storage.session（ブラウザを閉じれば消える）に預け、
+ * report.html が読んだら消す。種類（WebRTC の受信 / 送信）ごとに別のキーで預けて別タブで開く。
+ * 送り元は自分のコンテンツスクリプトに限る（拡張のページや他の拡張からは受けない）。
+ */
+const REPORT_PROTOCOLS = /^[a-z][a-z0-9-]{0,15}$/;
+const REPORT_KINDS = /^[a-z]{1,8}$/;
+async function openReport(msg, sender) {
+  try {
+    if (sender.id !== chrome.runtime.id || !sender.tab) throw new Error('不正な送り元です');
+    if (!REPORT_PROTOCOLS.test(msg.protocol)) throw new Error('不正なプロトコルです');
+    const kinds = Array.isArray(msg.kinds) ? msg.kinds.filter((k) => REPORT_KINDS.test(k)).slice(0, 4) : [];
+    if (!kinds.length || !Array.isArray(msg.rows) || !msg.rows.length) throw new Error('履歴がありません');
+    const data = { protocol: msg.protocol, host: String(msg.host || 'page').slice(0, 200), rows: msg.rows };
+    const base = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    for (const k of kinds) {
+      const id = `${base}-${k}`;
+      await chrome.storage.session.set({ [`sa:r:${id}`]: data });
+      const q = new URLSearchParams({ p: msg.protocol, k, r: id });
+      await chrome.tabs.create({ url: chrome.runtime.getURL('src/report/report.html') + '?' + q, index: sender.tab.index + 1 });
+    }
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
+}
 
 /*
  * ページの DOM に <a href="blob:..."> を挿す方法は使わない。blob URL は

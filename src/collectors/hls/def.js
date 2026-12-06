@@ -206,9 +206,30 @@
         freeze: { dir: 'above', warn: 1, crit: 2 },
         errors: { dir: 'above', warn: 1, crit: 3 },
       },
+      /** 品質レポートの題名と時系列グラフ（collectors/hls/report.js） */
+      report: {
+        play: { title: 'HLS 再生品質レポート', charts: { buffer: true, bitrate: true, headroom: true, latency: true, dropped: true } },
+      },
     },
     sanitize: sanitizePayload,
     exportCols: EXPORT_COLS,
-    ui: Object.freeze({ fieldLabels: FIELD_LABELS, thresholds: THRESHOLDS }),
+    ui: Object.freeze({
+      fieldLabels: FIELD_LABELS,
+      thresholds: THRESHOLDS,
+      /** 品質レポートの種類（設定画面と保存済みの履歴のボタン） */
+      reports: {
+        play: {
+          label: '再生品質レポート',
+          short: 'レポート',
+          charts: {
+            buffer: 'バッファ長',
+            bitrate: 'ビットレートとDL速度',
+            headroom: '余裕度',
+            latency: 'ライブ遅延（LIVEのみ）',
+            dropped: 'ドロップフレーム率',
+          },
+        },
+      },
+    }),
   });
 })();
