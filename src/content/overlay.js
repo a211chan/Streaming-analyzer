@@ -19,7 +19,7 @@
  *       配下に小窓を appendChild し直す必要がある。相手が iframe だと親からは
  *       重ねられないため、その iframe 自身に描かせる）
  *
- * 持ち越し: エクスポート・履歴の永続化（#4）、ログウィンドウ（chrome.windows で開く別窓）
+ * 持ち越し: ログウィンドウ（chrome.windows で開く別窓）
  */
 (() => {
   'use strict';
@@ -88,9 +88,11 @@
   function ensureTab(def) {
     let tab = tabs.get(def.id);
     if (tab) return tab;
-    const model = def.createModel({ cfg: () => cfg, isTop: IS_TOP });
+    // 履歴の永続化はトップフレームだけ（子フレームのぶんもトップに集約されている）
+    const persister = IS_TOP ? SA.export.createPersister(def.id, () => cfg) : null;
+    const model = def.createModel({ cfg: () => cfg, isTop: IS_TOP, persist: persister?.push });
     // 2つ目以降は勝手に切り替えず、見出しの点で知らせる
-    tab = { model, unseen: tabs.size > 0, alarms: 0 };
+    tab = { model, persister, unseen: tabs.size > 0, alarms: 0 };
     tabs.set(def.id, tab);
     return tab;
   }
@@ -101,6 +103,11 @@
     if (cfg.activeTab !== 'auto' && tabs.has(cfg.activeTab)) return cfg.activeTab;
     return tabs.keys().next().value ?? null;
   }
+
+  // 離脱時に残りを書く。完了を待てないので最善努力
+  addEventListener('pagehide', () => {
+    for (const { persister } of tabs.values()) persister?.flush();
+  });
 
   // ------------------------------------------------------------- 設定
 
@@ -189,12 +196,14 @@
         <button data-act="zoom-out" title="縮小">⊖</button>
         <button data-act="zoom-in"  title="拡大">⊕</button>
         ${CAN_PIP ? '<button data-act="pip" title="別ウィンドウに出す（常に最前面。動画を直接全画面にするプレーヤーでも見える）">⧉</button>' : ''}
-        <button data-act="menu"     title="履歴">⋯</button>
+        <button data-act="menu"     title="エクスポート・履歴">⋯</button>
         <button data-act="options"  title="設定">⚙</button>
         <button data-act="collapse" title="折りたたみ">–</button>
         <button data-act="close"    title="非表示（ツールバーのアイコンで戻せます）">×</button>
       </header>
       <div class="menu" hidden>
+        <button data-act="csv">CSV で保存</button>
+        <button data-act="json">JSON で保存</button>
         <button data-act="clear">履歴をクリア</button>
         <div class="menu-note"></div>
       </div>
@@ -229,9 +238,10 @@
     else if (act === 'menu') menuEl.hidden = !menuEl.hidden;
     else if (act === 'pip') togglePip();
     else if (act === 'zoom-in' || act === 'zoom-out') zoom(act === 'zoom-in' ? 1 : -1);
+    else if (act === 'csv' || act === 'json') exportFile(act);
     else if (act === 'clear') {
       for (const { model } of tabs.values()) model.clear();
-      note('履歴をクリアしました');
+      note('履歴をクリアしました（保存済みの履歴は設定画面から消せます）');
       render();
     }
   }
@@ -241,6 +251,41 @@
     const { min, max, step } = SA.config.SCALE;
     const next = Math.min(max, Math.max(min, (cfg.scale || 100) + dir * step));
     if (next !== cfg.scale) chrome.storage.local.set({ scale: next });
+  }
+
+  /**
+   * いま開いているタブのプロトコルの履歴を書き出す。CSV の列はプロトコルで違うので、
+   * 両方検出しているときはタブを切り替えてそれぞれ保存する。
+   *
+   * ページの DOM に <a href="blob:..."> を挿してクリックする方法は使わない。
+   * blob URL はページの origin で発行されるので、ページ側が MutationObserver で
+   * href を拾えば、収集した履歴をそのまま読み取れてしまう。Service Worker の
+   * chrome.downloads に投げれば、ページ側からは保存の事実すら見えない。
+   */
+  function exportFile(kind) {
+    const id = activeId();
+    const def = id && SA.registry.get(id);
+    const rows = def ? tabs.get(id).model.allRows() : [];
+    if (!rows.length || !def.exportCols) return Promise.resolve(note('まだ履歴がありません'));
+
+    // AI 向けの文脈（プロンプト・しきい値と分布・列の説明）。JSON には同梱、CSV には別ファイルで添える
+    const context = SA.export.buildContext(def, cfg, rows, def.exportCols);
+    const { text, mime } = SA.export.build(kind, rows, def.exportCols, context);
+    const stamp = Date.now();
+    const files = [{ url: SA.export.dataUrl(text, mime), filename: SA.export.filename(id, kind, stamp) }];
+    if (kind === 'csv') {
+      files.push({
+        url: SA.export.dataUrl(SA.export.promptFile(context), 'text/markdown;charset=utf-8'),
+        filename: SA.export.filename(id, 'prompt', stamp),
+      });
+    }
+    return Promise.all(files.map((f) => chrome.runtime.sendMessage({ [KEY]: NAME, type: 'download', ...f })))
+      .then((res) => {
+        const bad = res.find((r) => !r || !r.ok);
+        if (bad) return note(`保存できませんでした: ${bad?.error ?? '不明なエラー'}`);
+        return note(`${def.label}: ${rows.length} 行を書き出しました` + (kind === 'csv' ? '（AI 用の説明 .prompt.md も保存）' : '（AI 用のプロンプト入り）'));
+      })
+      .catch(() => note('保存できませんでした。拡張を再読み込みしてください'));
   }
 
   /** メニューの下に結果を出す */

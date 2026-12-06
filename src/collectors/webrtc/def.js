@@ -4,6 +4,7 @@
  * docs/architecture.md §3.2 の契約に沿う。旧 WebRTC-analyzer から移植（#6）。
  *   defaults : 旧 src/common/config.js の fields / thresholds
  *   sanitize : 旧 src/content/bridge.js の検証（既知のフィールドだけを写し取って作り直す）
+ *   exportCols : 旧 src/common/export.js の CSV / JSON の列
  *
  * 小窓の行の組み立て（rows）とレポート判定は #3 / #5 で移植する。
  */
@@ -155,6 +156,89 @@
     return { pcs };
   }
 
+
+  // ------------------------------------------------------------ エクスポートの列
+
+  /*
+   * CSV / JSON の列（旧 WebRTC-analyzer の export.js から移植。列の並びは変えていない）。
+   * [列名, (meta, sample) => 値]。値の丸めと日時の整形は SA.export の部品を使う。
+   */
+  const { round, localStamp } = globalThis.SA.exportFmt;
+  const EXPORT_COLS = [
+    ['time_local', (m, s) => localStamp(s.t)],
+    ['time_iso', (m, s) => new Date(s.t).toISOString()],
+    ['host', (m) => m.host],
+    ['pc', (m) => m.pcId],
+    ['direction', (m) => (m.dir === 'in' ? 'inbound' : 'outbound')],
+    ['kind', (m) => m.kind],
+    ['rid', (m) => m.rid],
+    ['codec', (m, s) => s.codec],
+    ['width', (m, s) => s.w],
+    ['height', (m, s) => s.h],
+    ['fps', (m, s) => round(s.fps, 1)],
+    ['bitrate_bps', (m, s) => round(s.bps, 0)],
+    ['target_bps', (m, s) => round(s.targetBps, 0)],
+    ['jitter_ms', (m, s) => round(s.jitterMs, 2)],
+    ['jitter_buffer_ms', (m, s) => round(s.jbMs, 1)],
+    ['loss_pct', (m, s) => round(s.lossPct, 3)],
+    ['freeze_count', (m, s) => s.freezes],
+    ['freeze_duration_ms', (m, s) => round(s.freezeMs, 0)],
+    ['nack_count', (m, s) => s.nack],
+    ['retransmitted_packets', (m, s) => s.rtx],
+    ['pli_count', (m, s) => s.pli],
+    ['frames_dropped', (m, s) => s.dropped],
+    ['rtt_ms', (m, s) => round(s.rttMs, 2)],
+    ['quality_limitation', (m, s) => s.limit],
+    ['avail_out_bps', (m, s) => round(s.availOutBps, 0)],
+    ['avail_in_bps', (m, s) => round(s.availInBps, 0)],
+    ['route', (m, s) => s.route],
+    ['state', (m, s) => s.state],
+    /*
+     * 0.6.0 で追加。既存の列の位置を変えないよう末尾に足している。
+     * nack / pli / fir / 再送は、受信行では「自分が出した数」、送信行では「相手から届いた数（と再送した数）」。
+     */
+    ['visible', (m, s) => (s.visible == null ? null : s.visible ? 1 : 0)],
+    ['ssrc', (m, s) => s.ssrc],
+    ['mid', (m, s) => s.mid],
+    ['packets_received', (m, s) => s.pktRecv],
+    ['packets_lost', (m, s) => s.pktLost],
+    ['packets_discarded', (m, s) => s.discarded],
+    ['fir_count', (m, s) => s.fir],
+    ['key_frames', (m, s) => s.keyFrames],
+    ['pause_count', (m, s) => s.pauses],
+    ['pause_duration_ms', (m, s) => round(s.pauseMs, 0)],
+    ['decode_ms_per_frame', (m, s) => round(s.decodeMs, 2)],
+    ['concealed_pct', (m, s) => round(s.concealPct, 3)],
+    ['concealment_events', (m, s) => s.concealEvents],
+    ['source_width', (m, s) => s.srcW],
+    ['source_height', (m, s) => s.srcH],
+    ['source_fps', (m, s) => round(s.srcFps, 1)],
+    ['audio_level', (m, s) => round(s.audioLevel, 4)],
+    ['encode_ms_per_frame', (m, s) => round(s.encodeMs, 2)],
+    ['limit_cpu_ms', (m, s) => round(s.limitCpuMs, 0)],
+    ['limit_bandwidth_ms', (m, s) => round(s.limitBwMs, 0)],
+    ['resolution_changes', (m, s) => s.resChanges],
+    ['candidate_pair_changes', (m, s) => s.pairChanges],
+    // 表示状態・画面構成と、制限理由ごとの時間割合（マルチディスプレイでの遮蔽誤判定の切り分け用）
+    ['limit_cpu_pct', (m, s) => round(s.limCpuPct, 1)],
+    ['limit_bandwidth_pct', (m, s) => round(s.limBwPct, 1)],
+    ['limit_other_pct', (m, s) => round(s.limOtherPct, 1)],
+    ['page_visibility', (m, s) => s.vis],
+    ['page_hidden_pct', (m, s) => round(s.hiddenPct, 1)],
+    ['page_visibility_changes', (m, s) => s.visChanges],
+    ['page_focus', (m, s) => s.focus],
+    ['screen_extended', (m, s) => s.extended],
+    ['screen_width', (m, s) => s.scrW],
+    ['screen_height', (m, s) => s.scrH],
+    ['device_pixel_ratio', (m, s) => s.dpr],
+    ['window_x', (m, s) => s.winX],
+    ['window_y', (m, s) => s.winY],
+    ['video_element_px_w', (m, s) => s.elW],
+    ['video_element_px_h', (m, s) => s.elH],
+    ['video_intrinsic_w', (m, s) => s.vidW],
+    ['video_intrinsic_h', (m, s) => s.vidH],
+  ];
+
   globalThis.SA.registry.register({
     id: 'webrtc',
     label: 'WebRTC',
@@ -220,5 +304,6 @@
       }
     },
     sanitize: sanitizePayload,
+    exportCols: EXPORT_COLS,
   });
 })();

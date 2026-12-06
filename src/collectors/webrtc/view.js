@@ -5,7 +5,7 @@
  * PC・ストリームの描画）を移植したもの（#3）。小窓の枠・タブ・ドラッグ・全画面対応は
  * src/content/overlay.js、整形・スパークライン・しきい値判定は src/core/hud-kit.js が持つ。
  *
- * 履歴の永続化（storage への書き出し）とエクスポートの行は #4 で移植する。
+ * 履歴の永続化は ctx.persist（core/export.js の createPersister）に1サンプルずつ渡す。
  */
 (() => {
   'use strict';
@@ -51,7 +51,7 @@
         h = { meta: { host, pcId: pc.id, dir: s.dir, kind: s.kind, rid: s.rid ?? '' }, samples: [] };
         history.set(key, h);
       }
-      h.samples.push({
+      const sample = {
         t: now,
         w: s.w, h: s.h, fps: s.fps,
         bps: s.bps, targetBps: s.targetBps ?? null,
@@ -95,10 +95,14 @@
          */
         availOutBps: pc.outbound.length ? (pc.availOutBps ?? null) : null,
         availInBps: pc.inbound.length ? (pc.availInBps ?? null) : null,
-      });
+      };
+      h.samples.push(sample);
 
       const cutoff = now - ctx.cfg().historyMinutes * 60000;
       while (h.samples.length && h.samples[0].t < cutoff) h.samples.shift();
+
+      // 履歴の永続化（トップフレームで persist が ON のときだけ ctx.persist が渡される）
+      ctx.persist?.(key, h.meta, sample);
     }
 
     function streamKey(entryKey, s) {
@@ -135,7 +139,7 @@
 
     function stopped() {
       if (!history.size) return '<div class="empty">no active connection</div>';
-      return '<div class="empty">配信が停止しました。</div>';
+      return '<div class="empty">配信が停止しました。<br>⋯ から、または設定画面の「保存済みの履歴」から書き出せます。</div>';
     }
 
     function level(metric, v) {
@@ -305,6 +309,13 @@
       /** 履歴が残っているか（配信が止まっても、保持期間内は小窓を閉じない） */
       hasHistory: () => history.size > 0,
       clear: () => history.clear(),
+      /** エクスポート用。全ストリームの { meta, s } を時刻順で */
+      allRows() {
+        const rows = [];
+        for (const h of history.values()) for (const s of h.samples) rows.push({ meta: h.meta, s });
+        rows.sort((a, b) => a.s.t - b.s.t);
+        return rows;
+      },
     };
   }
 
