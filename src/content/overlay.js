@@ -19,7 +19,9 @@
  *       配下に小窓を appendChild し直す必要がある。相手が iframe だと親からは
  *       重ねられないため、その iframe 自身に描かせる）
  *
- * 持ち越し: ログウィンドウ（chrome.windows で開く別窓）
+ * ログウィンドウ（chrome.windows で開く別窓）がこのタブを映している間は、ページ内の小窓を出さず、
+ * 描画結果（タブの見出しと本文の HTML）を runtime.sendMessage でログウィンドウへ流す。
+ * ログウィンドウの操作（保存・クリア・タブ切替）は logwin-cmd で受ける。
  */
 (() => {
   'use strict';
@@ -59,13 +61,30 @@
   /** Document Picture-in-Picture で開いた別ウィンドウ。null なら通常のページ内表示 */
   let pipWin = null;
   const CAN_PIP = IS_TOP && 'documentPictureInPicture' in window;
+  /*
+   * ログウィンドウがこのタブを映しているか。true の間はページ内の小窓を出さず、描画結果を
+   * runtime.sendMessage でログウィンドウへ流す。Service Worker が全フレームへ知らせるので、
+   * 子フレームも全画面時の小窓を出さなくなる。
+   */
+  let mirrored = false;
+  /** 直前に流した描画結果。変化が無ければ送らない */
+  let lastMirror = '';
 
   SA.overlay = Object.freeze({ ready: true });
 
   // ------------------------------------------------------------- 受信
 
-  chrome.runtime.onMessage.addListener((msg) => {
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || msg[KEY] !== NAME) return;
+    if (msg.type === 'logwin') {
+      setMirrored(msg.open === true);
+      return;
+    }
+    if (msg.type === 'logwin-cmd') {
+      if (!IS_TOP) return;
+      runCommand(msg.cmd).then((text) => sendResponse({ note: text }));
+      return true; // 非同期で応答する
+    }
     if (msg.type !== 'detected' && msg.type !== 'stats') return;
 
     const def = SA.registry.get(msg.protocol);
@@ -117,6 +136,14 @@
     render();
   });
 
+  // ページを読み直したときに、ログウィンドウがこのタブを映しているかを確かめる
+  chrome.runtime
+    .sendMessage({ [KEY]: NAME, type: 'logwin-get' })
+    .then((v) => {
+      if (v?.open === true) setMirrored(true);
+    })
+    .catch(() => {});
+
   chrome.storage.local.get('collapsed').then((v) => {
     collapsed = v.collapsed === true;
     if (hud) applyState();
@@ -156,7 +183,7 @@
   function shouldShow() {
     if (!cfg.enabled) return false;
     // 別ウィンドウに出しているあいだはページの全画面状態に左右されない
-    if (pipWin) return hasContent();
+    if (pipWin || mirrored) return hasContent();
 
     const fs = fullscreenEl();
     // <video> や <iframe> は子要素を描画しないので、その上には重ねられない。
@@ -195,7 +222,7 @@
         <span class="alarm" hidden></span>
         <button data-act="zoom-out" title="縮小">⊖</button>
         <button data-act="zoom-in"  title="拡大">⊕</button>
-        ${CAN_PIP ? '<button data-act="pip" title="別ウィンドウに出す（常に最前面。動画を直接全画面にするプレーヤーでも見える）">⧉</button>' : ''}
+        ${IS_TOP ? '<button data-act="pip">⧉</button>' : ''}
         <button data-act="menu"     title="エクスポート・履歴">⋯</button>
         <button data-act="options"  title="設定">⚙</button>
         <button data-act="collapse" title="折りたたみ">–</button>
@@ -236,7 +263,7 @@
     else if (act === 'close') chrome.storage.local.set({ enabled: false });
     else if (act === 'options') chrome.runtime.sendMessage({ [KEY]: NAME, type: 'open-options' });
     else if (act === 'menu') menuEl.hidden = !menuEl.hidden;
-    else if (act === 'pip') togglePip();
+    else if (act === 'pip') openWindow();
     else if (act === 'zoom-in' || act === 'zoom-out') zoom(act === 'zoom-in' ? 1 : -1);
     else if (act === 'csv' || act === 'json') exportFile(act);
     else if (act === 'clear') {
@@ -244,6 +271,50 @@
       note('履歴をクリアしました（保存済みの履歴は設定画面から消せます）');
       render();
     }
+  }
+
+  /** ⧉。設定に応じてログウィンドウか PiP を開く */
+  function openWindow() {
+    if (cfg.logWindow.mode === 'pip') {
+      if (CAN_PIP) togglePip();
+      else note('このブラウザは Picture-in-Picture の別ウィンドウに対応していません');
+      return;
+    }
+    menuEl.hidden = true;
+    chrome.runtime
+      .sendMessage({ [KEY]: NAME, type: 'logwin-open' })
+      .catch(() => note('別ウィンドウを開けませんでした。拡張を再読み込みしてください'));
+  }
+
+  function setMirrored(on) {
+    if (mirrored === on) return;
+    mirrored = on;
+    lastMirror = '';
+    // ログウィンドウから戻ったら右上から出し直す
+    if (!on) pos = null;
+    if (hud) applyState();
+    render();
+  }
+
+  /** ログウィンドウのボタンから。結果の文言を返してログウィンドウ側に出してもらう */
+  async function runCommand(cmd) {
+    if (cmd === 'csv' || cmd === 'json') return exportFile(cmd);
+    if (cmd === 'clear') {
+      for (const { model } of tabs.values()) model.clear();
+      render();
+      return note('履歴をクリアしました（保存済みの履歴は設定画面から消せます）');
+    }
+    if (typeof cmd === 'string' && cmd.startsWith('tab:') && tabs.has(cmd.slice(4))) {
+      chosenTab = cmd.slice(4);
+      render();
+      return '';
+    }
+    // ログウィンドウが開いた直後。それまでに送った描画結果は届いていないので出し直す
+    if (cmd === 'refresh') {
+      lastMirror = '';
+      render();
+    }
+    return '';
   }
 
   /** 表示倍率を1段階変える。storage に書くので設定画面・他のタブも追従する */
@@ -340,6 +411,13 @@
      */
     const z = (cfg.scale || 100) / 100;
     hud.style.zoom = String(z);
+    const split = hud.querySelector('[data-act="pip"]');
+    if (split) {
+      split.title =
+        cfg.logWindow.mode === 'pip'
+          ? '別ウィンドウに出す（常に最前面。動画を直接全画面にするプレーヤーでも見える）'
+          : '別ウィンドウに出す（設定画面で指定したディスプレイ・位置に開く）';
+    }
     if (collapsed) menuEl.hidden = true;
     // ウィンドウいっぱいに広げる高さも zoom で拡大されるので、倍率で割る
     hud.style.minHeight = pipWin ? `${100 / z}vh` : '';
@@ -397,16 +475,42 @@
 
     if (!shouldShow()) {
       if (hostEl && hostEl.parentNode) hostEl.remove();
+      // 表示は ON のまま何も無いときも、ログウィンドウには「未検出」を出す
+      if (mirrored && IS_TOP && cfg.enabled) mirror('', '<div class="empty">配信を検出していません</div>', 0);
       if (!anyLive()) idle();
       return;
     }
 
     if (!hostEl) build();
 
+    const { tabsHtml, html, alarms } = compose();
+
+    // ログウィンドウに映している間は、ページ内の小窓は外して描画結果だけ流す
+    if (mirrored) {
+      if (hostEl.parentNode) hostEl.remove();
+      if (IS_TOP) mirror(tabsHtml, html, alarms);
+      if (!anyLive()) idle();
+      return;
+    }
+
     // フルスクリーン要素があればその配下へ移す（トップレイヤーに入れるため）
     const parent = pipWin ? pipWin.document.body : fullscreenEl() || document.documentElement;
     if (hostEl.parentNode !== parent) parent.appendChild(hostEl);
 
+    tabsEl.hidden = !tabsHtml;
+    tabsEl.innerHTML = tabsHtml ? tabsHtml.replace(/^<nav class="tabs">|<\/nav>$/g, '') : '';
+    body.innerHTML = html;
+
+    const alarm = hud.querySelector('.alarm');
+    alarm.hidden = !(cfg.alerts && alarms > 0);
+    alarm.textContent = alarms > 0 ? `⚠ ${alarms}` : '';
+
+    // 受信が途切れたら描画を緩める。小窓自体は履歴を保存できるよう残したまま。
+    if (!anyLive()) idle();
+  }
+
+  /** タブの見出し・本文の HTML と、重大(crit)の合計。ページ内の小窓とログウィンドウで共通 */
+  function compose() {
     const current = activeId();
     let alarms = 0;
     for (const [id, tab] of tabs) {
@@ -420,23 +524,14 @@
     active.alarms = activeAlarms;
     active.unseen = false;
     alarms += activeAlarms;
-
-    renderTabs(current);
-    body.innerHTML = html;
-
-    const alarm = hud.querySelector('.alarm');
-    alarm.hidden = !(cfg.alerts && alarms > 0);
-    alarm.textContent = alarms > 0 ? `⚠ ${alarms}` : '';
-
-    // 受信が途切れたら描画を緩める。小窓自体は履歴を保存できるよう残したまま。
-    if (!anyLive()) idle();
+    return { tabsHtml: tabsHtmlOf(current), html, alarms };
   }
 
-  function renderTabs(current) {
-    tabsEl.hidden = tabs.size < 2;
-    if (tabsEl.hidden) return;
+  /** 2つ以上検出しているときだけタブの見出しを出す */
+  function tabsHtmlOf(current) {
+    if (tabs.size < 2) return '';
     const esc = SA.hud.esc;
-    tabsEl.innerHTML = [...tabs]
+    const buttons = [...tabs]
       .map(([id, tab]) => {
         const cls = [
           id === current ? 'active' : '',
@@ -447,6 +542,21 @@
         return `<button data-act="tab" data-id="${esc(id)}" class="${cls}">${esc(label)}</button>`;
       })
       .join('');
+    return `<nav class="tabs">${buttons}</nav>`;
+  }
+
+  /*
+   * ログウィンドウへ描画結果を流す。ログウィンドウは拡張のページなので runtime.sendMessage が
+   * そのまま届き、送り元のタブは sender.tab で分かる。ページ側からは見えない経路。
+   * 中身が変わらないあいだは送らない（受信停止後の5秒ごとの再描画など）。
+   */
+  function mirror(tabsHtml, html, alarms) {
+    const key = alarms + '|' + tabsHtml + '|' + html;
+    if (key === lastMirror) return;
+    lastMirror = key;
+    chrome.runtime
+      .sendMessage({ [KEY]: NAME, type: 'mirror', tabs: tabsHtml, html, alarms, host: location.host || 'page' })
+      .catch(() => {});
   }
 
   function detached() {

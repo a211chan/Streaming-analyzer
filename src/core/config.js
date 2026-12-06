@@ -29,14 +29,35 @@
     persistHours: 24,
     /** しきい値による色分けを行うか */
     alerts: true,
-    /** 小窓の表示倍率(%) */
+    /** 表示を ON にしたときの表示先。'hud' = ページ内の小窓 / 'window' = ログウィンドウ */
+    display: 'hud',
+    /** 小窓・ログウィンドウの表示倍率(%) */
     scale: 100,
+    /*
+     * 別ウィンドウ（小窓の ⧉）。
+     *   mode 'window' : 拡張のページを chrome.windows で開く。ディスプレイと位置を指定できる
+     *   mode 'pip'    : Document Picture-in-Picture。常に最前面だが位置は指定できない
+     * display: 'window' で ON にしたときは、PiP がユーザー操作なしでは開けないため常に 'window' で開く。
+     */
+    logWindow: Object.freeze({
+      mode: 'window',
+      /** chrome.system.display の id。空なら小窓を開いたブラウザウィンドウと同じディスプレイ */
+      displayId: '',
+      /** ディスプレイの作業領域内での置き場所 */
+      anchor: 'top-right',
+      width: 360,
+      height: 480,
+      /** 手で動かした・広げた位置と大きさを次回に使う（保存先は logwinLast） */
+      rememberLast: true,
+    }),
     /** 小窓のタブ。'auto' は最初に検出したプロトコル（PR #12 で決定） */
     activeTab: 'auto',
   });
 
   /** 表示倍率の範囲（小窓の ⊖ / ⊕） */
   const SCALE = Object.freeze({ min: 50, max: 200, step: 10 });
+  const ANCHORS = Object.freeze(['top-left', 'top-right', 'bottom-left', 'bottom-right', 'center']);
+  const LOGWIN_SIZE = Object.freeze({ minW: 240, maxW: 1600, minH: 200, maxH: 1600 });
 
   /** inject.js が受け付ける間隔の下限。下げるとページを巻き込んで重くなる */
   const MIN_INTERVAL_MS = 200;
@@ -46,7 +67,7 @@
     for (const def of SA.registry?.list() || []) {
       collectors[def.id] = { enabled: true, ...structuredClone(def.defaults || {}) };
     }
-    return { ...COMMON, collectors };
+    return { ...COMMON, logWindow: { ...COMMON.logWindow }, collectors };
   }
 
   /**
@@ -57,7 +78,21 @@
   function merge(stored) {
     const base = defaults();
     const out = { ...base };
-    for (const k of Object.keys(COMMON)) if (stored?.[k] != null) out[k] = stored[k];
+    for (const k of Object.keys(COMMON)) {
+      if (k === 'display' || k === 'logWindow') continue;
+      if (stored?.[k] != null) out[k] = stored[k];
+    }
+    if (stored?.display === 'hud' || stored?.display === 'window') out.display = stored.display;
+    const w = stored?.logWindow;
+    if (w && typeof w === 'object') {
+      const lw = out.logWindow;
+      if (w.mode === 'window' || w.mode === 'pip') lw.mode = w.mode;
+      if (typeof w.displayId === 'string') lw.displayId = w.displayId;
+      if (ANCHORS.includes(w.anchor)) lw.anchor = w.anchor;
+      if (Number.isFinite(w.width)) lw.width = clamp(Math.round(w.width), LOGWIN_SIZE.minW, LOGWIN_SIZE.maxW);
+      if (Number.isFinite(w.height)) lw.height = clamp(Math.round(w.height), LOGWIN_SIZE.minH, LOGWIN_SIZE.maxH);
+      if (typeof w.rememberLast === 'boolean') lw.rememberLast = w.rememberLast;
+    }
 
     out.collectors = structuredClone(base.collectors);
     for (const [id, v] of Object.entries(stored?.collectors || {})) {
@@ -77,6 +112,34 @@
     out.scale = Number.isFinite(sc) ? Math.min(SCALE.max, Math.max(SCALE.min, Math.round(sc))) : COMMON.scale;
     out.intervalMs = Number.isFinite(iv) && iv >= MIN_INTERVAL_MS ? iv : COMMON.intervalMs;
     return out;
+  }
+
+  function clamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+  }
+
+  /** ログウィンドウをディスプレイの端から離す距離 */
+  const LOGWIN_MARGIN = 16;
+
+  /**
+   * ログウィンドウを開く矩形。display は chrome.system.display.getInfo() の1件。
+   * Service Worker（実際に開く）と設定画面（配置図）で同じ計算を使う。
+   */
+  function logwinRect(lw, display) {
+    const a = display.workArea;
+    const m = LOGWIN_MARGIN;
+    const width = Math.max(1, Math.min(lw.width, a.width - m * 2));
+    const height = Math.max(1, Math.min(lw.height, a.height - m * 2));
+    const right = a.left + a.width - width - m;
+    const bottom = a.top + a.height - height - m;
+    const [left, top] = {
+      'top-left': [a.left + m, a.top + m],
+      'top-right': [right, a.top + m],
+      'bottom-left': [a.left + m, bottom],
+      'bottom-right': [right, bottom],
+      center: [a.left + (a.width - width) / 2, a.top + (a.height - height) / 2],
+    }[lw.anchor] || [right, a.top + m];
+    return { left: Math.round(left), top: Math.round(top), width: Math.round(width), height: Math.round(height) };
   }
 
   function num(v) {
@@ -108,5 +171,5 @@
     }
   }
 
-  SA.config = Object.freeze({ COMMON, KEYS, SCALE, MIN_INTERVAL_MS, defaults, merge, load, compareVersion });
+  SA.config = Object.freeze({ COMMON, KEYS, SCALE, ANCHORS, LOGWIN_SIZE, MIN_INTERVAL_MS, defaults, merge, load, compareVersion, logwinRect });
 })();
