@@ -341,10 +341,45 @@
          * 期間全体で1つの値なので送信レポートだけが使う（小窓は limit の理由を色で出す）。
          */
         limitPct: { dir: 'above', warn: 10, crit: 30 },
-      }
+      },
+      /** 品質レポートの種類ごとの題名と時系列グラフ（collectors/webrtc/report.js） */
+      report: {
+        in: { title: 'WebRTC 受信品質レポート', charts: { bitrate: true, fps: true, buffer: true, loss: true, rtt: true, conceal: true } },
+        out: { title: 'WebRTC 送信品質レポート', charts: { bitrate: true, fps: true, loss: true, rtt: true } },
+      },
     },
     sanitize: sanitizePayload,
     exportCols: EXPORT_COLS,
-    ui: Object.freeze({ fieldLabels: FIELD_LABELS, thresholds: THRESHOLDS }),
+    ui: Object.freeze({
+      fieldLabels: FIELD_LABELS,
+      thresholds: THRESHOLDS,
+      /** 品質レポートの種類（設定画面と保存済みの履歴のボタン）。dir はその向きの記録がある履歴だけで開く */
+      reports: {
+        in: {
+          label: '受信品質レポート',
+          short: '受信',
+          dir: 'in',
+          charts: {
+            bitrate: '受信ビットレート（映像）',
+            fps: 'フレームレート',
+            buffer: 'ジッターバッファ遅延',
+            loss: 'パケットロス率',
+            rtt: '往復遅延（RTT）',
+            conceal: '音声の補間率',
+          },
+        },
+        out: {
+          label: '送信品質レポート',
+          short: '送信',
+          dir: 'out',
+          charts: {
+            bitrate: '送信ビットレートと推定上り帯域',
+            fps: '送信とカメラのフレームレート',
+            loss: 'パケットロス率（受け手の報告）',
+            rtt: '往復遅延（RTT）',
+          },
+        },
+      },
+    }),
   });
 })();

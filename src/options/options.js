@@ -6,7 +6,8 @@
  * chrome.storage.local に書くだけ。小窓は storage.onChanged で追従し、
  * 収集間隔は bridge.js が MAIN world へ postMessage で流し込む。
  *
- * 持ち越し: 品質レポートの設定とボタン（#5）
+ * 品質レポート（#5）: 共通の設定（作成者・まとめ方・裏タブ・章）は「品質レポート」の節、
+ * 題名とグラフの種類はプロトコルごとの節（def.ui.reports）。保存済みの履歴からレポートを開く。
  */
 (() => {
   'use strict';
@@ -20,7 +21,54 @@
 
   let cfg = structuredClone(DEFAULTS);
 
+  /** レポートの章。cfg.report.sections のキーと対応する */
+  const REPORT_SECTIONS = {
+    summary: '総合判定と所見（文章）',
+    kpi: '主要指標（数値カード）',
+    judgement: 'しきい値判定の表',
+    charts: '時系列グラフ',
+    events: 'イベント一覧（停止・フリーズ・品質制限・再接続・画質切替など）',
+    stream: '配信・ストリームの概要（コーデック・解像度・経路など）',
+    conditions: '計測条件（ブラウザ・間隔・非表示時間など）',
+    criteria: '判定基準（しきい値の一覧）',
+  };
+
   // ------------------------------------------------------------ 組み立て
+
+  function buildReport() {
+    $('reportSections').innerHTML = Object.entries(REPORT_SECTIONS)
+      .map(([k, l]) => `<label class="field"><input type="checkbox" data-rsec="${escapeHtml(k)}"> ${escapeHtml(l)}</label>`)
+      .join('');
+  }
+
+  /** プロトコルの節に入れる、レポートの種類ごとの題名とグラフ */
+  function reportBlock(def) {
+    const kinds = Object.entries(def.ui?.reports || {});
+    if (!kinds.length) return '';
+    const id = escapeHtml(def.id);
+    return (
+      '<h3>品質レポート</h3>' +
+      kinds
+        .map(([kind, r]) => {
+          const k = escapeHtml(kind);
+          const charts = Object.entries(r.charts || {})
+            .map(
+              ([c, l]) =>
+                `<label class="field"><input type="checkbox" data-col="${id}" data-rkind="${k}" data-rchart="${escapeHtml(c)}"> ${escapeHtml(l)}</label>`
+            )
+            .join('');
+          return `
+          <label class="row">
+            <span class="label">題名（${escapeHtml(r.short)}）</span>
+            <span class="ctl"><input type="text" maxlength="80" data-col="${id}" data-rkind="${k}" data-rtitle></span>
+            <span class="hint">${escapeHtml(r.label)}の表紙の見出し</span>
+          </label>
+          <p class="lead">時系列グラフ（${escapeHtml(r.label)}）</p>
+          <div class="fields">${charts}</div>`;
+        })
+        .join('')
+    );
+  }
 
   /** プロトコルごとの節。ui を持たないコレクター（移植前）は対象の ON/OFF だけ出す */
   function buildProtocols() {
@@ -74,7 +122,8 @@
           <table class="thresholds">
             <thead><tr><th>項目</th><th>警告 (warn)</th><th>重大 (crit)</th><th class="desc">補足</th></tr></thead>
             <tbody>${rows}</tbody>
-          </table>`
+          </table>
+          ${reportBlock(def)}`
               : '<p class="lead">表示項目としきい値は、このプロトコルの移植後に設定できるようになる。</p>'
           }
         </section>`;
@@ -93,6 +142,18 @@
     $('sparkline').checked = !!cfg.sparkline;
     $('alerts').checked = !!cfg.alerts;
     $('aiToolReview').checked = cfg.aiToolReview === true;
+    $('reportAuthor').value = cfg.report.author;
+    $('reportExcludeBg').checked = !!cfg.report.excludeBackground;
+    for (const el of document.querySelectorAll('input[name="reportMode"]')) el.checked = el.value === cfg.report.mode;
+    for (const el of document.querySelectorAll('[data-rsec]')) el.checked = cfg.report.sections[el.dataset.rsec] !== false;
+    for (const el of document.querySelectorAll('[data-rtitle]')) {
+      el.value = cfg.collectors[el.dataset.col]?.report?.[el.dataset.rkind]?.title ?? '';
+    }
+    for (const el of document.querySelectorAll('[data-rchart]')) {
+      el.checked = cfg.collectors[el.dataset.col]?.report?.[el.dataset.rkind]?.charts?.[el.dataset.rchart] !== false;
+      // 時系列の章を外したら、グラフの選択は意味がない
+      el.disabled = !cfg.report.sections.charts;
+    }
     $('autoStart').checked = !!cfg.autoStart;
     $('scale').value = cfg.scale;
     $('toggleEnabled').textContent = cfg.enabled ? 'OFFにする' : 'ONにする';
@@ -225,6 +286,18 @@
     next.sparkline = $('sparkline').checked;
     next.alerts = $('alerts').checked;
     next.aiToolReview = $('aiToolReview').checked;
+    next.report.author = $('reportAuthor').value.trim();
+    next.report.excludeBackground = $('reportExcludeBg').checked;
+    next.report.mode = document.querySelector('input[name="reportMode"]:checked')?.value || DEFAULTS.report.mode;
+    for (const el of document.querySelectorAll('[data-rsec]')) next.report.sections[el.dataset.rsec] = el.checked;
+    for (const el of document.querySelectorAll('[data-rtitle]')) {
+      const r = next.collectors[el.dataset.col]?.report?.[el.dataset.rkind];
+      if (r) r.title = el.value.trim() || DEFAULTS.collectors[el.dataset.col].report[el.dataset.rkind].title;
+    }
+    for (const el of document.querySelectorAll('[data-rchart]')) {
+      const r = next.collectors[el.dataset.col]?.report?.[el.dataset.rkind];
+      if (r?.charts) r.charts[el.dataset.rchart] = el.checked;
+    }
     next.autoStart = $('autoStart').checked;
     // 倍率は刻みに揃える（⊖ / ⊕ と同じ段階にする）
     next.scale = Math.round(clampInt($('scale').value, SCALE.min, SCALE.max, DEFAULTS.scale) / SCALE.step) * SCALE.step;
@@ -419,6 +492,12 @@
         <td class="name">${escapeHtml(s.host)}</td>
         <td>${Number(s.rows) || 0}</td>
         <td class="ops">
+          ${Object.entries(def?.ui?.reports || {})
+            .map(
+              ([kind, r]) =>
+                `<button data-sess="${i}" data-op="report" data-kind="${escapeHtml(kind)}" ${hasDir(s, r.dir) ? '' : 'disabled'} title="${escapeHtml(r.label)}">${escapeHtml(r.short)}</button>`
+            )
+            .join('')}
           <button data-sess="${i}" data-op="csv" ${can}>CSV</button>
           <button data-sess="${i}" data-op="json" ${can}>JSON</button>
           <button data-sess="${i}" data-op="del" class="danger">削除</button>
@@ -434,6 +513,10 @@
     const s = sessions[Number(btn.dataset.sess)];
     if (!s) return;
     const op = btn.dataset.op;
+    if (op === 'report') {
+      openReports([s], btn.dataset.kind);
+      return;
+    }
     if (op === 'del') {
       await X.removeSessions([s]);
       await paintSessions();
@@ -462,6 +545,41 @@
     flash(`${rows.length} 行を書き出しました`);
   }
 
+  /** セッションがその向き（in / out）の記録を含むか。向きを持たないレポート（HLS）は常に true */
+  function hasDir(s, dir) {
+    return !dir || !s.dirs || s.dirs[dir] === true;
+  }
+
+  /*
+   * レポートは拡張内のページ（src/report/report.html）として開く。セッション ID だけを URL で渡し、
+   * 中身は向こうで storage から読み直す。kind を省くと、選んだセッションのプロトコルごとに
+   * そのプロトコルの全種類（記録のある向きだけ）を開く。「分ける」ときはセッションごとにタブを開く。
+   */
+  function openReports(list, kind = null) {
+    if (!list.length) return flash('セッションを選んでください');
+    let opened = 0;
+    const byProto = new Map();
+    for (const s of [...list].sort((a, b) => a.start - b.start)) {
+      if (!byProto.has(s.protocol)) byProto.set(s.protocol, []);
+      byProto.get(s.protocol).push(s);
+    }
+    for (const [protocol, group] of byProto) {
+      const reports = SA.registry.get(protocol)?.ui?.reports || {};
+      for (const [k, r] of Object.entries(reports)) {
+        if (kind && k !== kind) continue;
+        const usable = group.filter((s) => hasDir(s, r.dir));
+        if (!usable.length) continue;
+        const groups = cfg.report.mode === 'separate' ? usable.map((s) => [s]) : [usable];
+        for (const g of groups) {
+          const q = new URLSearchParams({ p: protocol, k, s: g.map((s) => s.id).join(',') });
+          chrome.tabs.create({ url: chrome.runtime.getURL('src/report/report.html') + '?' + q });
+          opened++;
+        }
+      }
+    }
+    if (!opened) flash('レポートを作れる記録がありません');
+  }
+
   function picked() {
     return [...document.querySelectorAll('#sessions tbody [data-pick]:checked')]
       .map((el) => sessions[Number(el.dataset.pick)])
@@ -472,6 +590,7 @@
 
   (async () => {
     buildProtocols();
+    buildReport();
     cfg = await SA.config.load();
     paint();
     initVersion();
@@ -506,6 +625,7 @@
     await paintSessions();
     document.querySelector('#sessions').addEventListener('click', onSession);
     $('refreshSessions').addEventListener('click', paintSessions);
+    $('reportSelected').addEventListener('click', () => openReports(picked()));
     $('pickAll').addEventListener('change', (e) => {
       for (const el of document.querySelectorAll('#sessions tbody [data-pick]')) el.checked = e.target.checked;
     });

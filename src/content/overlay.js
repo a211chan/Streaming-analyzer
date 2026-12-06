@@ -231,6 +231,7 @@
       <div class="menu" hidden>
         <button data-act="csv">CSV で保存</button>
         <button data-act="json">JSON で保存</button>
+        <button data-act="report">品質レポート</button>
         <button data-act="clear">履歴をクリア</button>
         <div class="menu-note"></div>
       </div>
@@ -266,6 +267,7 @@
     else if (act === 'pip') openWindow();
     else if (act === 'zoom-in' || act === 'zoom-out') zoom(act === 'zoom-in' ? 1 : -1);
     else if (act === 'csv' || act === 'json') exportFile(act);
+    else if (act === 'report') openReport();
     else if (act === 'clear') {
       for (const { model } of tabs.values()) model.clear();
       note('履歴をクリアしました（保存済みの履歴は設定画面から消せます）');
@@ -299,6 +301,7 @@
   /** ログウィンドウのボタンから。結果の文言を返してログウィンドウ側に出してもらう */
   async function runCommand(cmd) {
     if (cmd === 'csv' || cmd === 'json') return exportFile(cmd);
+    if (cmd === 'report') return openReport();
     if (cmd === 'clear') {
       for (const { model } of tabs.values()) model.clear();
       render();
@@ -357,6 +360,29 @@
         return note(`${def.label}: ${rows.length} 行を書き出しました` + (kind === 'csv' ? '（AI 用の説明 .prompt.md も保存）' : '（AI 用のプロンプト入り）'));
       })
       .catch(() => note('保存できませんでした。拡張を再読み込みしてください'));
+  }
+
+  /*
+   * 表示中のタブのプロトコルで品質レポートを開く（#5）。保存設定が OFF でも使えるよう、
+   * メモリ上の履歴を Service Worker 経由で storage.session に預け、拡張のページで読む。
+   * CSV と同じく、ページの DOM には何も渡さない。WebRTC は記録のある向き（受信 / 送信）ごとに開く。
+   */
+  function openReport() {
+    const id = activeId();
+    const def = id && SA.registry.get(id);
+    const rows = def ? tabs.get(id).model.allRows() : [];
+    if (!rows.length) return Promise.resolve(note('まだ履歴がありません'));
+    const kinds = Object.entries(def.ui?.reports || {})
+      .filter(([, r]) => !r.dir || rows.some((x) => x.meta.dir === r.dir))
+      .map(([k]) => k);
+    if (!kinds.length) return Promise.resolve(note('このプロトコルのレポートはありません'));
+    return chrome.runtime
+      .sendMessage({ [KEY]: NAME, type: 'report', protocol: id, kinds, host: location.host || 'page', rows })
+      .then((res) => {
+        if (res && res.ok) return note(kinds.length > 1 ? 'レポートを別タブで開きました（受信・送信）' : 'レポートを別タブで開きました');
+        return note(`開けませんでした: ${res?.error ?? '不明なエラー'}`);
+      })
+      .catch(() => note('開けませんでした。拡張を再読み込みしてください'));
   }
 
   /** メニューの下に結果を出す */

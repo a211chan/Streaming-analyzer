@@ -46,6 +46,7 @@
     <div class="menu" hidden>
       <button data-act="csv">CSV で保存（表示中のタブ）</button>
       <button data-act="json">JSON で保存（表示中のタブ）</button>
+      <button data-act="report">品質レポート（表示中のタブ）</button>
       <button data-act="clear">履歴をクリア</button>
       <div class="menu-note"></div>
     </div>
@@ -67,7 +68,7 @@
     else if (act === 'options') chrome.runtime.openOptionsPage();
     else if (act === 'export') menuEl.hidden = !menuEl.hidden;
     else if (act === 'zoom-in' || act === 'zoom-out') zoom(act === 'zoom-in' ? 1 : -1);
-    else if (act === 'csv' || act === 'json' || act === 'clear') command(act);
+    else if (act === 'csv' || act === 'json' || act === 'clear' || act === 'report') command(act);
     else if (act === 'tab' && btn.dataset.id) command('tab:' + btn.dataset.id);
   });
 

@@ -178,8 +178,38 @@
   <div id="lwPreview" class="lw-preview" aria-hidden="true"></div>
 </section>
 
-<!-- プロトコルごとの節（対象の ON/OFF・表示項目・しきい値）。コレクター定義から組み立てる -->
+<!-- プロトコルごとの節（対象の ON/OFF・表示項目・しきい値・レポートの題名とグラフ）。コレクター定義から組み立てる -->
 <div id="protocols"></div>
+
+<section>
+  <h2>品質レポート（PDF）</h2>
+  <p class="lead">保存済みの履歴（または小窓の ⋯）から印刷用のレポートを開き、ブラウザの印刷で「PDFに保存」する。
+    判定には各プロトコルの<strong>しきい値</strong>をそのまま使う。題名と時系列グラフの種類は、上のプロトコルごとの節で選ぶ。</p>
+
+  <label class="row">
+    <span class="label">作成者・宛先</span>
+    <span class="ctl"><input type="text" id="reportAuthor" maxlength="80" placeholder="例: 配信運用チーム"></span>
+    <span class="hint">空欄なら出さない</span>
+  </label>
+
+  <div class="row">
+    <span class="label">複数セッション</span>
+    <span class="ctl">
+      <label><input type="radio" name="reportMode" value="combined"> 1つにまとめる</label>
+      <label><input type="radio" name="reportMode" value="separate"> セッションごとに分ける</label>
+    </span>
+    <span class="hint">まとめると冒頭にセッションの比較表が付く。分けるとセッションごとに別タブで開く</span>
+  </div>
+
+  <label class="row">
+    <span class="label">裏タブの扱い</span>
+    <span class="ctl"><input type="checkbox" id="reportExcludeBg"> 裏タブの間と、戻った直後を判定から除く</span>
+    <span class="hint">ブラウザは裏タブの描画や再生を省電力のために間引くため、配信の品質ではない劣化が記録される。既定では除く（除いた出来事もイベント一覧と所見には残る）</span>
+  </label>
+
+  <h3>含める章</h3>
+  <div id="reportSections" class="fields"></div>
+</section>
 
 <section>
   <h2>保存済みの履歴</h2>
@@ -192,6 +222,7 @@
     <tbody></tbody>
   </table>
   <p class="actions">
+    <button id="reportSelected" title="チェックを入れたセッションのレポート（プロトコル・種類ごとに開く）">レポート（選択分）</button>
     <button id="deleteSelected" class="danger">選択分を削除</button>
     <button id="refreshSessions">再読み込み</button>
     <button id="clearSessions" class="danger">すべて削除</button>

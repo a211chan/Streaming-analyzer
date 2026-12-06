@@ -34,6 +34,33 @@
      * 利用者向けの分析には不要なので既定は OFF（#20）。開発・検証のときだけ ON にする。
      */
     aiToolReview: false,
+    /*
+     * 品質レポート（印刷用 HTML → ブラウザの「PDFに保存」）の共通設定。
+     * 題名とグラフの種類はレポートごとに違うので、collectors.<id>.report.<種類> に置く（def.js の既定値）。
+     * 判定はしきい値をそのまま使う。レポート専用のしきい値は持たない。
+     */
+    report: Object.freeze({
+      /** 作成者・提出先など。空なら出さない */
+      author: '',
+      /** 複数セッションを選んだとき: 'combined' = 1冊にまとめる / 'separate' = セッションごとに別タブ */
+      mode: 'combined',
+      /*
+       * 裏タブの間と、戻った直後を判定から外す。ブラウザは裏タブの描画や再生を省電力のために
+       * 間引くので、配信の品質ではない劣化が記録される。既定では判定から外して所見とイベントに残す。
+       */
+      excludeBackground: true,
+      /** 出す章。false にすると章ごと省く */
+      sections: Object.freeze({
+        summary: true,
+        kpi: true,
+        judgement: true,
+        charts: true,
+        events: true,
+        stream: true,
+        conditions: true,
+        criteria: true,
+      }),
+    }),
     /** 表示を ON にしたときの表示先。'hud' = ページ内の小窓 / 'window' = ログウィンドウ */
     display: 'hud',
     /** 小窓・ログウィンドウの表示倍率(%) */
@@ -72,7 +99,12 @@
     for (const def of SA.registry?.list() || []) {
       collectors[def.id] = { enabled: true, ...structuredClone(def.defaults || {}) };
     }
-    return { ...COMMON, logWindow: { ...COMMON.logWindow }, collectors };
+    return {
+      ...COMMON,
+      logWindow: { ...COMMON.logWindow },
+      report: { ...COMMON.report, sections: { ...COMMON.report.sections } },
+      collectors,
+    };
   }
 
   /**
@@ -84,7 +116,7 @@
     const base = defaults();
     const out = { ...base };
     for (const k of Object.keys(COMMON)) {
-      if (k === 'display' || k === 'logWindow') continue;
+      if (k === 'display' || k === 'logWindow' || k === 'report') continue;
       if (stored?.[k] != null) out[k] = stored[k];
     }
     if (stored?.display === 'hud' || stored?.display === 'window') out.display = stored.display;
@@ -98,6 +130,14 @@
       if (Number.isFinite(w.height)) lw.height = clamp(Math.round(w.height), LOGWIN_SIZE.minH, LOGWIN_SIZE.maxH);
       if (typeof w.rememberLast === 'boolean') lw.rememberLast = w.rememberLast;
     }
+    const r = stored?.report;
+    if (r && typeof r === 'object') {
+      const o = out.report;
+      if (typeof r.author === 'string') o.author = r.author.slice(0, 200);
+      if (r.mode === 'combined' || r.mode === 'separate') o.mode = r.mode;
+      if (typeof r.excludeBackground === 'boolean') o.excludeBackground = r.excludeBackground;
+      for (const [k, on] of Object.entries(r.sections || {})) if (k in o.sections) o.sections[k] = on === true;
+    }
 
     out.collectors = structuredClone(base.collectors);
     for (const [id, v] of Object.entries(stored?.collectors || {})) {
@@ -109,6 +149,13 @@
         if (!c.thresholds?.[k] || !t || typeof t !== 'object') continue;
         if ('warn' in t) c.thresholds[k].warn = num(t.warn);
         if ('crit' in t) c.thresholds[k].crit = num(t.crit);
+      }
+      // レポートの種類ごとの題名とグラフ（collectors.<id>.report.<種類>）
+      for (const [kind, rv] of Object.entries(v.report || {})) {
+        const rc = c.report?.[kind];
+        if (!rc || !rv || typeof rv !== 'object') continue;
+        if (typeof rv.title === 'string' && rv.title.trim()) rc.title = rv.title.slice(0, 200);
+        for (const [k, on] of Object.entries(rv.charts || {})) if (rc.charts && k in rc.charts) rc.charts[k] = on === true;
       }
     }
 
