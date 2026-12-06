@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### 追加
+- HLS コレクター（#7）: 旧 HLS-analyzer の収集層（fetch / XHR ラップ、`.m3u8` 解析、`<video>` 観測）・検証・小窓の表示・CSV / JSON の列を移植。プレイリストを解析できた時点で検出する。AI 向けの説明（`collectors/hls/ai.js`）を追加。検証ページ `test/both.html`（WebRTC と HLS の同時再生）を追加
 - ログウィンドウ（#4）: 小窓の ⧉ または「表示先: ログウィンドウ」で開く別ウィンドウ（`src/logwin/`）。ディスプレイ・置き場所・大きさを設定でき、手で動かした位置を記憶する。開いている間はページ内の小窓を消し、描画結果を映す。WebRTC / HLS 両方のタブ切替・保存・クリアもログウィンドウから操作できる。⧉ を Picture-in-Picture にする設定も残した
 - リポジトリ雛形（#2）: manifest（MV3, v2.0.0）、共通コア（`SA.channel` / `SA.config` / `SA.registry`）、WebRTC / HLS コレクターの枠、Service Worker（表示ON/OFF・自動起動・バッジ）、最小の設定画面、検証ページ、パッケージスクリプト
 - 履歴の保存と CSV / JSON 出力（#4）: `src/core/export.js`。保存キーは `sa:` 接頭辞、セッションはページ × プロトコル単位。小窓の ⋯ から開いているタブのプロトコルを書き出す

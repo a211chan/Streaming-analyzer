@@ -100,7 +100,7 @@
     return (def.ai?.metrics || []).map((m) => {
       const vals = [];
       for (const { meta, s } of rows) {
-        if (m.filter && !m.filter(meta)) continue;
+        if (m.filter && !m.filter(meta, s)) continue;
         const v = s[m.field];
         if (typeof v === 'number' && Number.isFinite(v)) vals.push(v);
       }
