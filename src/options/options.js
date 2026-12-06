@@ -92,6 +92,7 @@
     $('persistHours').value = cfg.persistHours;
     $('sparkline').checked = !!cfg.sparkline;
     $('alerts').checked = !!cfg.alerts;
+    $('aiToolReview').checked = cfg.aiToolReview === true;
     $('autoStart').checked = !!cfg.autoStart;
     $('scale').value = cfg.scale;
     $('toggleEnabled').textContent = cfg.enabled ? 'OFFにする' : 'ONにする';
@@ -223,6 +224,7 @@
     next.persistHours = clampInt($('persistHours').value, 1, 720, DEFAULTS.persistHours);
     next.sparkline = $('sparkline').checked;
     next.alerts = $('alerts').checked;
+    next.aiToolReview = $('aiToolReview').checked;
     next.autoStart = $('autoStart').checked;
     // 倍率は刻みに揃える（⊖ / ⊕ と同じ段階にする）
     next.scale = Math.round(clampInt($('scale').value, SCALE.min, SCALE.max, DEFAULTS.scale) / SCALE.step) * SCALE.step;

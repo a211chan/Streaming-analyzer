@@ -99,8 +99,18 @@
     const th = cfg.collectors?.[def.id]?.thresholds || {};
     return (def.ai?.metrics || []).map((m) => {
       const vals = [];
+      /*
+       * dedupe は「同じ観測を何行にもわたって繰り返し載せる」指標のため（HLS のセグメント由来の値は、
+       * 次のセグメントを取るまで毎秒同じ値が載る）。キーが同じ行は1回だけ数える。
+       */
+      const seen = m.dedupe ? new Set() : null;
       for (const { meta, s } of rows) {
         if (m.filter && !m.filter(meta, s)) continue;
+        if (seen) {
+          const k = m.dedupe(meta, s);
+          if (k == null || seen.has(k)) continue;
+          seen.add(k);
+        }
         const v = s[m.field];
         if (typeof v === 'number' && Number.isFinite(v)) vals.push(v);
       }
@@ -116,6 +126,9 @@
         warn: lim(t.warn),
         crit: lim(t.crit),
         samples: vals.length,
+        // 「低いほど悪い」指標は下側の裾（最小・p5）が要る。高いほど悪い指標は p95・最大を見る
+        min: round(vals[0] ?? null, 3),
+        p5: round(quantile(vals, 0.05), 3),
         p50: round(quantile(vals, 0.5), 3),
         p95: round(quantile(vals, 0.95), 3),
         max: round(vals[vals.length - 1] ?? null, 3),
@@ -147,6 +160,7 @@
         persist: cfg.persist,
         persist_hours: cfg.persistHours,
         alerts: cfg.alerts,
+        ai_tool_review: cfg.aiToolReview === true,
       },
       thresholds: summary,
       columns: cols.map((c) => ({ name: c[0], description: glossary[c[0]] ?? null })),
@@ -156,30 +170,51 @@
   }
 
   function promptText(def, ctx) {
+    const below = (m) => m.direction === '低いほど悪い';
     const th = ctx.thresholds
-      .map(
-        (m) =>
-          `| ${m.metric} | ${m.unit} | ${m.direction} | ${m.warn ?? '—'} | ${m.crit ?? '—'} | ${m.p50 ?? '—'} | ${m.p95 ?? '—'} | ${m.max ?? '—'} | ${m.over_warn ?? '—'} / ${m.samples} |`
-      )
+      .map((m) => {
+        // 向きに合わせて「悪い側の裾」を出す。低いほど悪い指標で最大値を見ても意味がない
+        const tail = below(m) ? `p5 ${m.p5 ?? '—'} / 最小 ${m.min ?? '—'}` : `p95 ${m.p95 ?? '—'} / 最大 ${m.max ?? '—'}`;
+        return `| ${m.metric} | ${m.unit} | ${m.direction} | ${m.warn ?? '—'} | ${m.crit ?? '—'} | ${m.p50 ?? '—'} | ${tail} | ${m.over_warn ?? '—'} / ${m.samples} |`;
+      })
       .join('\n');
     const focus = (def.ai?.focus || []).map((f) => `- ${f}`).join('\n');
     const period = ctx.period ? `${ctx.period.from} 〜 ${ctx.period.to}（${ctx.period.rows} 行）` : '不明';
+    const review = ctx.settings.ai_tool_review === true;
+    const questions = [
+      `1. **改善ポイント**: 品質が落ちた時間帯と、その原因として考えられるもの（ネットワーク・配信側・受信端末・ブラウザの表示状態のどれか）。根拠にした列と時刻を添えてください。`,
+      `2. **しきい値の見直し**: 下の「いまのしきい値と実測の分布」を見て、警告(warn)・重大(crit)の値を変えるべきか。平常時に警告が出続けていないか、逆に劣化を見逃していないかの観点で、推奨値と理由を示してください。`,
+      `3. **記録設定のアドバイス**: 計測間隔 ${ctx.settings.interval_ms} ms・履歴の保持 ${ctx.settings.history_minutes} 分・保存 ${ctx.settings.persist ? `ON（${ctx.settings.persist_hours} 時間）` : 'OFF'} で、今回の切り分けに足りたか。変えるならどの値をどう変えるか。`,
+    ];
+    if (review) {
+      questions.push(
+        `4. **ツールの計測・集計の問題点**（開発者向け）: Streaming Analyzer 自体の計測方法・集計方法・列の定義に誤りや不足がないか。値の矛盾など根拠を添え、確度（事実か推測か）を分けてください。`
+      );
+    }
+    const scope = review
+      ? '- 1〜3 は配信品質についての回答にしてください。ツール自体への指摘は 4 にまとめてください。'
+      : [
+          '- 回答の対象は配信品質だけです。Streaming Analyzer 自体の計測方法・集計方法・列の定義の良し悪しは論評しないでください（改修の提案も不要です）。',
+          '- ログから判断できないことは、推測で埋めずに「このログでは判断できない」とだけ書いてください。',
+        ].join('\n');
     return `# ${def.label} 配信品質ログの分析依頼
 
-あなたは ${def.label} のライブ配信品質に詳しいエンジニアです。添付のログ（Streaming Analyzer v${ctx.extension_version ?? '?'} が Chrome 上で計測）を読み、次の3点を日本語で答えてください。
+あなたは ${def.label} の配信品質に詳しいエンジニアです。添付のログ（Streaming Analyzer v${ctx.extension_version ?? '?'} が ${ctx.browser ?? 'Chromium 系ブラウザ'} で計測）を読み、次の${questions.length === 4 ? '4' : '3'}点を日本語で答えてください。
 
-1. **改善ポイント**: 品質が落ちた時間帯と、その原因として考えられるもの（ネットワーク・送信側・受信端末・ブラウザの表示状態のどれか）。根拠にした列と時刻を添えてください。
-2. **しきい値の見直し**: 下の「いまのしきい値と実測の分布」を見て、警告(warn)・重大(crit)の値を変えるべきか。平常時に警告が出続けていないか、逆に劣化を見逃していないかの観点で、推奨値と理由を示してください。
-3. **記録設定のアドバイス**: 計測間隔 ${ctx.settings.interval_ms} ms・履歴の保持 ${ctx.settings.history_minutes} 分・保存 ${ctx.settings.persist ? `ON（${ctx.settings.persist_hours} 時間）` : 'OFF'} で、今回の切り分けに足りたか。変えるならどの値をどう変えるか。
+${questions.join('\n')}
+
+## 回答の範囲
+${scope}
 
 ## 計測の条件
 - 期間: ${period}
 - ブラウザ: ${ctx.browser ?? '不明'}
 
 ## いまのしきい値と実測の分布
-| 指標 | 単位 | 向き | warn | crit | p50 | p95 | 最大 | warn 超過 / 件数 |
-|---|---|---|---|---|---|---|---|---|
-${th || '| （対象なし） | | | | | | | | |'}
+「悪い側の裾」は、高いほど悪い指標なら p95 と最大、低いほど悪い指標なら p5 と最小です。
+| 指標 | 単位 | 向き | warn | crit | p50 | 悪い側の裾 | warn 超過 / 件数 |
+|---|---|---|---|---|---|---|---|
+${th || '| （対象なし） | | | | | | | |'}
 
 ## 読み方の注意
 - 列の意味は JSON の \`columns\`（CSV の場合は同時に保存した説明）を参照してください。「直近1サンプルの増分」と書いた列は累積値ではありません。
@@ -361,7 +396,10 @@ ${cols}
     const ua = navigator.userAgentData;
     const brand =
       ua?.brands?.find((b) => !/Not.?A.?Brand|Chromium/i.test(b.brand)) || ua?.brands?.find((b) => /Chromium/i.test(b.brand));
-    const name = brand
+    // Brave は userAgentData に自分の名前を出さない版があるので、navigator.brave でも見分ける
+    const name = navigator.brave && !/brave/i.test(brand?.brand || '')
+      ? `Brave${brand ? ` (${brand.brand} ${brand.version})` : ''}`
+      : brand
       ? `${brand.brand} ${brand.version}`
       : (navigator.userAgent.match(/(Edg|Chrome)\/(\d+)/) || []).slice(1).join(' ') || null;
     const os = ua?.platform || null;
