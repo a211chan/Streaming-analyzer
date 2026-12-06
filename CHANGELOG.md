@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### 追加
+- 自動判定の確認（#8）: 配信の無いページの負荷と iframe 内の配信を計測し、`docs/architecture.md` §4.5 に記録。検証ページ `test/bench.html`（fetch / XHR の負荷）と `test/iframe.html`（別オリジンの iframe）を追加
 - AI 用プロンプトの調整（#20）: 既定では配信品質の分析だけを依頼し、ツール自体への論評はさせない。設定「開発者向け: ツール自体の計測・集計の問題点も挙げさせる」で4つ目の質問を追加できる。ブラウザ名を実際の名前（Brave など）で出す
 - 集計の修正（#21, #22）: 要約に最小値・p5 を追加し、低いほど悪い指標は下側の裾を表に出す。WebRTC の fps は表示中の行だけで要約。HLS は `segment_seq` 列を追加し、余裕度をセグメント単位・再生中のみで要約。stall / フリーズ / HTTP エラーは直近60秒の回数で判定し、HTTP エラーの crit を 3 件に
 - HLS コレクター（#7）: 旧 HLS-analyzer の収集層（fetch / XHR ラップ、`.m3u8` 解析、`<video>` 観測）・検証・小窓の表示・CSV / JSON の列を移植。プレイリストを解析できた時点で検出する。AI 向けの説明（`collectors/hls/ai.js`）を追加。検証ページ `test/both.html`（WebRTC と HLS の同時再生）を追加
