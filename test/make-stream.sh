@@ -55,8 +55,26 @@ ffmpeg -hide_banner -loglevel error \
   -hls_segment_filename "$FMP4/seg%03d.m4s" \
   "$FMP4/index.m3u8"
 
+# LL-HLS（#EXT-X-PART）の素材（#11）。0.5 秒ごとに切った fMP4 を部分セグメントとして使い、
+# 4 つまとめたものを 2 秒のセグメントとして test/serve.py の /hls/ll/ がライブ配信のように出す。
+# ffmpeg 自身は LL-HLS のプレイリストを書けないので、プレイリストはサーバー側で組み立てる。
+LL="$HERE/stream-ll"
+rm -rf "$LL"
+mkdir -p "$LL"
+ffmpeg -hide_banner -loglevel error \
+  -f lavfi -i "testsrc2=size=1280x720:rate=30,drawtext=text='%{n}':fontsize=72:fontcolor=white:x=40:y=40" \
+  -f lavfi -i "sine=frequency=440:sample_rate=48000" \
+  -t "$DUR" \
+  -c:v libx264 -b:v 2000k -x264-params "keyint=15:min-keyint=15:scenecut=0" -preset veryfast -g 15 \
+  -c:a aac -b:a 128k -ac 2 \
+  -f hls -hls_time 0.5 -hls_playlist_type vod -hls_list_size 0 \
+  -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 \
+  -hls_segment_filename "$LL/part%04d.m4s" \
+  "$LL/parts.m3u8"
+
 echo
 echo "生成しました: $OUT"
 find "$OUT" -name '*.m3u8' | sort | sed "s|$HERE/|  test/|"
 echo "  セグメント $(find "$OUT" -name '*.ts' | wc -l | tr -d ' ') 個 / 合計 $(du -sh "$OUT" | cut -f1)"
 echo "  fMP4: test/stream-fmp4/index.m3u8（$(find "$FMP4" -name '*.m4s' | wc -l | tr -d ' ') セグメント + init.mp4）"
+echo "  LL-HLS: test/stream-ll/（$(find "$LL" -name 'part*.m4s' | wc -l | tr -d ' ') 部分セグメント。/hls/ll/master で配信）"

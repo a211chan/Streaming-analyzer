@@ -48,7 +48,12 @@
       cached: bool(n.cached),
       repeat: bool(n.repeat),
       downloadBps: num(n.downloadBps),
-      segKind: n.segKind === 'init' || n.segKind === 'segment' ? n.segKind : null,
+      segKind: n.segKind === 'init' || n.segKind === 'segment' || n.segKind === 'part' ? n.segKind : null,
+      // LL-HLS（#11）
+      partTarget: num(n.partTarget),
+      targetLatency: num(n.targetLatency),
+      blockingReload: bool(n.blockingReload),
+      segWaitMs: num(n.segWaitMs),
       segBytes: num(n.segBytes),
       segMs: num(n.segMs),
       segSeq: num(n.segSeq),
@@ -134,6 +139,10 @@
     ['http_errors', (m, s) => s.errors],
     // 2.0.0 で追加（既存の列の位置を変えないよう末尾に足す）。同じ値が続く行を見分けるため
     ['segment_seq', (m, s) => s.segSeq],
+    // LL-HLS（#11）。LL-HLS でない配信では空欄
+    ['part_target_sec', (m, s) => s.partTarget],
+    ['target_latency_sec', (m, s) => s.targetLatency],
+    ['segment_wait_ms', (m, s) => round(s.segWaitMs, 0)],
   ];
 
   // ------------------------------------------------------------ 設定画面の表示
@@ -167,8 +176,27 @@
     ['errors', 'HTTPエラー', '件', '直近60秒の HTTP エラー件数（累積値ではない）'],
   ];
 
+  /*
+   * 低遅延の配信では、バッファは目標遅延より長くなりえない（ライブ端より先は取れない）。
+   * LL-HLS の目標遅延 1.5 秒の配信に「5 秒以下で警告」を当てると、正常でも常に不良になる（#11）。
+   * サーバーが目標遅延（PART-HOLD-BACK / HOLD-BACK）を示しているときは、バッファのしきい値を
+   * その半分（警告）・4 分の 1（重大）までに抑える。通常の LIVE（HOLD-BACK は数十秒）や VOD では変わらない。
+   */
+  const LL_BUFFER = Object.freeze({ warn: 0.5, crit: 0.25 });
+
+  function effectiveThresholds(th, targetLatency) {
+    if (!(targetLatency > 0) || !th?.bufferSec) return th;
+    const b = th.bufferSec;
+    const cap = (v, k) => (v == null ? v : Math.min(v, +(targetLatency * k).toFixed(2)));
+    const warn = cap(b.warn, LL_BUFFER.warn);
+    const crit = cap(b.crit, LL_BUFFER.crit);
+    if (warn === b.warn && crit === b.crit) return th;
+    return { ...th, bufferSec: { ...b, warn, crit, adjusted: targetLatency } };
+  }
+
   globalThis.SA.registry.register({
     id: 'hls',
+    effectiveThresholds,
     label: 'HLS',
     defaults: {
       /** 表示項目。false にすると小窓から消える */
