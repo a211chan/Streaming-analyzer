@@ -30,9 +30,14 @@
     persistHours: 24,
     /** しきい値による色分けを行うか */
     alerts: true,
+    /** 小窓の表示倍率(%) */
+    scale: 100,
     /** 小窓のタブ。'auto' は最初に検出したプロトコル（PR #12 で決定） */
     activeTab: 'auto',
   });
+
+  /** 表示倍率の範囲（小窓の ⊖ / ⊕） */
+  const SCALE = Object.freeze({ min: 50, max: 200, step: 10 });
 
   /** inject.js が受け付ける間隔の下限。下げるとページを巻き込んで重くなる */
   const MIN_INTERVAL_MS = 200;
@@ -54,6 +59,8 @@
       if (base.collectors[id]) out.collectors[id] = { ...base.collectors[id], ...v };
     }
     const iv = Number(out.intervalMs);
+    const sc = Number(out.scale);
+    out.scale = Number.isFinite(sc) ? Math.min(SCALE.max, Math.max(SCALE.min, Math.round(sc))) : COMMON.scale;
     out.intervalMs = Number.isFinite(iv) && iv >= MIN_INTERVAL_MS ? iv : COMMON.intervalMs;
     return out;
   }
@@ -63,5 +70,5 @@
     return merge(stored);
   }
 
-  SA.config = Object.freeze({ COMMON, MIN_INTERVAL_MS, defaults, merge, load });
+  SA.config = Object.freeze({ COMMON, SCALE, MIN_INTERVAL_MS, defaults, merge, load });
 })();
