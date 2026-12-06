@@ -6,8 +6,9 @@
  *   2. 自動起動（インストール時・ブラウザ起動時に表示状態を揃える）と ON バッジ
  *   3. 各フレームの bridge.js から届いたメッセージを、描画するフレームへ転送する
  *   4. 小窓から頼まれたエクスポートを chrome.downloads で保存する
+ *   5. ストア版の更新が届いたことを控え、設定画面の「更新して再起動」に出す
  *
- * レポート・ログウィンドウ・更新確認は #4・#5 で旧2拡張から移植する。
+ * レポート・ログウィンドウは #4・#5 で旧2拡張から移植する。
  * SW は非アクティブ化されるので、状態はすべて chrome.storage に置く。
  */
 
@@ -82,6 +83,34 @@ chrome.runtime.onInstalled.addListener((d) => {
   if (d.reason === 'install') applyAutoStart();
 });
 chrome.runtime.onStartup.addListener(applyAutoStart);
+
+// ------------------------------------------------------------- 更新
+
+/*
+ * ストア版で新しい版が届いたとき。計測中のタブは毎秒メッセージを送ってくるので SW が止まらず、
+ * Chrome は更新を当てられないまま待つ。設定画面に「更新して再起動」を出せるよう版を控えておく。
+ * 何もしなければ、これまでどおり SW が止まったときかブラウザの次回起動時に当たる。
+ */
+chrome.runtime.onUpdateAvailable.addListener((d) => {
+  chrome.storage.local.set({ updatePending: d.version });
+});
+// 当たったあと（SW の起動時）は控えを消す。古い版が残っていると設定画面に出続ける
+chrome.storage.local.get('updatePending').then(({ updatePending }) => {
+  if (updatePending && compareVersion(updatePending, chrome.runtime.getManifest().version) <= 0) {
+    chrome.storage.local.remove('updatePending');
+  }
+});
+
+/** core/config.js の compareVersion と同じ（SW は content script の名前空間を読まない） */
+function compareVersion(a, b) {
+  const pa = String(a).split('.').map(Number);
+  const pb = String(b).split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d;
+  }
+  return 0;
+}
 
 /** ツールバーアイコンに現在の状態を出す */
 function paintBadge(enabled) {
