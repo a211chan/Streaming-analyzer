@@ -60,7 +60,7 @@ python3 test/serve.py 8732   # キャッシュ無効の静的サーバ
 |---|---|
 | `http://localhost:8732/test/webrtc-loopback.html` | canvas → RTCPeerConnection ループバック（カメラ不要） |
 | `http://localhost:8732/test/webrtc-datachannel.html` | DataChannel のみ。WebRTC として検出されないことの確認用 |
-| `http://localhost:8732/test/hls-player.html` | hls.js で3段ビットレートの HLS を再生 |
+| `http://localhost:8732/test/hls-player.html` | hls.js で3段ビットレートの HLS を再生。`?src=noext` / `byterange` / `fmp4` / `ll`（LL-HLS のライブ）で配信形態を切り替え |
 | `http://localhost:8732/test/both.html` | HLS と WebRTC を同時に再生（タブ切替の確認） |
 | `http://localhost:8732/test/iframe.html` | 別オリジンの iframe 内で HLS と WebRTC を再生 |
 | `http://localhost:8732/test/bench.html` | 配信の無いページで fetch / XHR の負荷を比べる |

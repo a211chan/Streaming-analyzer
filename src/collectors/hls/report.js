@@ -97,7 +97,9 @@
       if (started < 0 && s.state === 'playing') started = i;
     });
     const live = samples.some((s) => s.live === true);
-    const th = cfg.thresholds;
+    // 目標遅延の短い配信（LL-HLS など）はバッファのしきい値を目標遅延に合わせる（def.js、#11）
+    const targetLatency = median(samples.map((s) => s.targetLatency).filter((v) => typeof v === 'number'));
+    const th = globalThis.SA.registry.get('hls').effectiveThresholds(cfg.thresholds, targetLatency);
     const bg = cfg.report.excludeBackground ? backgroundMask(samples, live) : samples.map(() => false);
     let bgSec = 0;
     samples.forEach((s, i) => {
@@ -211,6 +213,9 @@
 
     return {
       meta,
+      th,
+      targetLatency,
+      ll: samples.some((s) => typeof s.partTarget === 'number'),
       samples,
       n,
       step,
@@ -362,17 +367,19 @@
         : null;
       html += `<article class="${multi ? 'player paged' : 'player'}">`;
       if (title) html += `<h2 class="ptitle">${esc(title)}</h2>`;
-      if (sec.summary) html += summary(p, cfg, !multi);
+      // このプレーヤーに使ったしきい値（目標遅延の短い配信ではバッファの値が変わる）
+      const pc = p.th === cfg.thresholds ? cfg : { ...cfg, thresholds: p.th };
+      if (sec.summary) html += summary(p, pc, !multi);
       if (sec.kpi) html += kpi(p);
-      if (sec.judgement) html += judgement(p, cfg);
-      if (sec.charts) html += charts(p, cfg);
+      if (sec.judgement) html += judgement(p, pc);
+      if (sec.charts) html += charts(p, pc);
       if (sec.events) html += eventList(p);
       if (sec.stream) html += stream(p);
       if (sec.conditions) html += conditions(p, session);
       html += '</article>';
     });
 
-    if (sec.criteria) html += criteria(cfg);
+    if (sec.criteria) html += criteria(cfg, players.map((x) => x.p));
     html += `<footer class="foot">Streaming Analyzer ${esc(version())} で作成。数値はブラウザ上の実測で、配信サーバー側の記録とは一致しない場合があります。</footer>`;
     return html;
   }
@@ -733,7 +740,8 @@
       <section>
         <h2>配信構成</h2>
         <dl class="kv2">
-          <div><dt>種別</dt><dd>${p.live ? 'LIVE' : 'VOD'}</dd></div>
+          <div><dt>種別</dt><dd>${p.ll ? 'LIVE（LL-HLS）' : p.live ? 'LIVE' : 'VOD'}</dd></div>
+          ${p.targetLatency != null ? `<div><dt>目標遅延</dt><dd>${fix(p.targetLatency, 1)} 秒（サーバー指定）</dd></div>` : ''}
           <div><dt>バリアント数</dt><dd>${p.variantCount || '—'}</dd></div>
           <div><dt>セグメント尺</dt><dd>${p.segDur != null ? `${fix(p.segDur, 2)} 秒（中央値）` : '—'}</dd></div>
           <div><dt>TARGETDURATION</dt><dd>${p.targetDur != null ? `${p.targetDur} 秒` : '—'}</dd></div>
@@ -774,8 +782,9 @@
       </section>`;
   }
 
-  function criteria(cfg) {
+  function criteria(cfg, players = []) {
     const th = cfg.thresholds;
+    const adj = players.find((p) => p.th?.bufferSec?.adjusted)?.th.bufferSec;
     const rows = [
       ['バッファ長', th.bufferSec, '秒', '下位5%値'],
       ['余裕度', th.headroom, '倍', '下位5%値'],
@@ -788,8 +797,9 @@
     return `
       <section class="criteria">
         <h2>判定基準</h2>
-        <p class="dim">しきい値は HLS Analyzer の設定画面の値です。連続値は再生開始後のサンプルだけを使い、一時的な落ち込みで判定が振れないよう
+        <p class="dim">しきい値は設定画面の値です。連続値は再生開始後のサンプルだけを使い、一時的な落ち込みで判定が振れないよう
           分布の端（5%点）をしきい値と比べます。重大が1つでもあれば「不良」、警告が1つでもあれば「注意」、それ以外を「良好」とします。
+          ${adj ? `目標遅延の短い配信（サーバーの目標遅延 ${fix(adj.adjusted, 1)} 秒）では、バッファは目標遅延より長くなりえないため、バッファ長のしきい値を目標遅延の半分（警告 ${adj.warn} 秒）と4分の1（重大 ${adj.crit} 秒）までに下げて判定しました。` : ''}
           ${cfg.report.excludeBackground ? 'タブが裏に回っていた時間と、その後の回復期間（非表示中に一時停止したライブは遅延が元の水準に戻るまで、それ以外は数秒）は、ブラウザの省電力動作の影響を受けるため判定に使いません。' : ''}</p>
         <table class="grid">
           <thead><tr><th>指標</th><th>比べる値</th><th>警告</th><th>重大</th></tr></thead>
