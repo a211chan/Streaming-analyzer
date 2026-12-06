@@ -1,20 +1,224 @@
 /*
  * Streaming Analyzer — WebRTC コレクターの定義（ISOLATED world / 拡張ページ）
  *
- * docs/architecture.md §3.2 の契約に沿う。表示項目・しきい値・sanitize・
- * 行の組み立て・レポート判定は #6 で旧 WebRTC-analyzer から移植する。
+ * docs/architecture.md §3.2 の契約に沿う。旧 WebRTC-analyzer から移植（#6）。
+ *   defaults : 旧 src/common/config.js の fields / thresholds
+ *   sanitize : 旧 src/content/bridge.js の検証（既知のフィールドだけを写し取って作り直す）
+ *
+ * 小窓の行の組み立て（rows）とレポート判定は #3 / #5 で移植する。
  */
 (() => {
+  'use strict';
+
+  /*
+   * ページ側は同じ world から偽のメトリクスを postMessage できる。素通しすると、
+   *   - inbound / outbound が配列でないと描画層の spread が投げ、小窓が止まる
+   *   - pc.id を毎回変えられると描画層の Map が無制限に増える
+   *   - 長大な文字列を小窓に出せる
+   * の3つが成立する。信用するのではなく、既知のフィールドだけを写し取って作り直す。
+   */
+
+  const MAX_PCS = 8;
+  const MAX_STREAMS = 8;
+  const MAX_STR = 64;
+
+  function str(v, max = MAX_STR) {
+    return typeof v === 'string' && v ? v.slice(0, max) : null;
+  }
+
+  function num(v) {
+    return typeof v === 'number' && Number.isFinite(v) ? v : null;
+  }
+
+  function sanitize(pcs) {
+    return pcs.slice(0, MAX_PCS).map(pcRow).filter(Boolean);
+  }
+
+  function pcRow(pc) {
+    if (!pc || typeof pc !== 'object') return null;
+    const id = str(pc.id, 32);
+    if (!id) return null;
+
+    return {
+      id,
+      state: str(pc.state, 32) || 'unknown',
+      ice: str(pc.ice, 32),
+      route: str(pc.route, 64),
+      protocol: str(pc.protocol, 16),
+      rttMs: num(pc.rttMs),
+      availOutBps: num(pc.availOutBps),
+      availInBps: num(pc.availInBps),
+      pairChanges: num(pc.pairChanges),
+      // 描画層は必ず配列として spread する。ここで配列であることを保証する。
+      inbound: streamRows(pc.inbound, 'in'),
+      outbound: streamRows(pc.outbound, 'out'),
+    };
+  }
+
+  function streamRows(list, dir) {
+    if (!Array.isArray(list)) return [];
+    return list
+      .slice(0, MAX_STREAMS)
+      .map((s) => streamRow(s, dir))
+      .filter(Boolean);
+  }
+
+  function streamRow(s, dir) {
+    if (!s || typeof s !== 'object') return null;
+    return {
+      dir,
+      kind: str(s.kind, 16) || '?',
+      ssrc: num(s.ssrc),
+      mid: str(s.mid, 16),
+      rid: str(s.rid, 32),
+      w: num(s.w),
+      h: num(s.h),
+      srcW: num(s.srcW),
+      srcH: num(s.srcH),
+      srcFps: num(s.srcFps),
+      audioLevel: num(s.audioLevel),
+      fps: num(s.fps),
+      bps: num(s.bps),
+      targetBps: num(s.targetBps),
+      jitterMs: num(s.jitterMs),
+      jbMs: num(s.jbMs),
+      lossPct: num(s.lossPct),
+      freezes: num(s.freezes),
+      nack: num(s.nack),
+      pli: num(s.pli),
+      rtx: num(s.rtx),
+      dropped: num(s.dropped),
+      freezeMs: num(s.freezeMs),
+      fir: num(s.fir),
+      keyFrames: num(s.keyFrames),
+      discarded: num(s.discarded),
+      pauses: num(s.pauses),
+      pauseMs: num(s.pauseMs),
+      decodeMs: num(s.decodeMs),
+      encodeMs: num(s.encodeMs),
+      pktRecv: num(s.pktRecv),
+      pktLost: num(s.pktLost),
+      concealPct: num(s.concealPct),
+      concealEvents: num(s.concealEvents),
+      limitCpuMs: num(s.limitCpuMs),
+      limitBwMs: num(s.limitBwMs),
+      resChanges: num(s.resChanges),
+      rttMs: num(s.rttMs),
+      limit: str(s.limit, 32),
+      limCpuPct: pct(s.limCpuPct),
+      limBwPct: pct(s.limBwPct),
+      limOtherPct: pct(s.limOtherPct),
+      codec: str(s.codec, 64),
+    };
+  }
+
+  function pct(v) {
+    const n = num(v);
+    return n === null ? null : Math.min(100, Math.max(0, n));
+  }
+
+  function bool(v) {
+    return typeof v === 'boolean' ? v : null;
+  }
+
+  function envRow(e) {
+    if (!e || typeof e !== 'object') return null;
+    return {
+      vis: e.vis === 'hidden' || e.vis === 'visible' ? e.vis : null,
+      hiddenPct: pct(e.hiddenPct),
+      visChanges: num(e.visChanges),
+      focus: bool(e.focus),
+      extended: bool(e.extended),
+      dpr: num(e.dpr),
+      scrW: num(e.scrW),
+      scrH: num(e.scrH),
+      winX: num(e.winX),
+      winY: num(e.winY),
+      vidW: num(e.vidW),
+      vidH: num(e.vidH),
+      elW: num(e.elW),
+      elH: num(e.elH),
+    };
+  }
+
+  /**
+   * inject.js の stats ペイロード { pcs, env } を作り直す。
+   * ページの表示状態はフレーム単位だが、描画層は PC 単位で持つので各 PC に載せる。
+   * 不正な形なら null（bridge が捨てる）。
+   */
+  function sanitizePayload(raw) {
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.pcs)) return null;
+    const pcs = sanitize(raw.pcs);
+    if (!pcs.length) return null;
+    const env = envRow(raw.env);
+    for (const pc of pcs) pc.env = env;
+    return { pcs };
+  }
+
   globalThis.SA.registry.register({
     id: 'webrtc',
     label: 'WebRTC',
     defaults: {
-      fields: {},
-      thresholds: {},
+      /** 表示項目。false にすると小窓から消える */
+      fields: {
+        route: true,
+        avail: true,
+        codec: true,
+        resolution: true,
+        fps: true,
+        bitrate: true,
+        target: true,
+        jitter: true,
+        buffer: true,
+        loss: true,
+        freeze: true,
+        rtt: true,
+        limit: true,
+        src: true,
+        // 裏タブ／ウィンドウ遮蔽の誤判定（マルチディスプレイ）を見抜くための表示状態
+        page: true,
+        // 送信品質の制限理由ごとの時間割合と、それによる解像度変更回数
+        limShare: true,
+        // 再送・フリーズの切り分け用。小窓が縦に伸びるので既定では出さない
+        nack: false,
+        pli: false,
+        rtx: false,
+        dropped: false,
+        freezeDur: false,
+        // 受信音声の補間率。音声の途切れは他の項目に出ないので既定で出す
+        conceal: true,
+      },
+
+      /*
+       * しきい値。値がこれ以上になると warn / crit で色が変わる。
+       *
+       * buffer と rtt は WebRTC CDN 経由の実測に合わせてある。平常時の
+       * ジッターバッファが 250〜300ms あるスタックでは 300ms を warn にすると
+       * 常時警告になって役に立たない。逆に RTT は平常 50〜60ms なので、
+       * 上昇の兆候を掴むには 150ms では遅すぎる。
+       */
+      thresholds: {
+        jitterMs: { dir: 'above', warn: 30, crit: 50 },
+        bufferMs: { dir: 'above', warn: 450, crit: 700 },
+        lossPct: { dir: 'above', warn: 0.5, crit: 2 },
+        rttMs: { dir: 'above', warn: 100, crit: 200 },
+        /** 直近1サンプルでのフリーズ増分 */
+        freeze: { dir: 'above', warn: 1, crit: 3 },
+        /*
+         * 受信映像のフレームレート。ほかと違い「低いほど悪い」ので dir: 'below'。
+         * dir は仕様なので設定画面からは変えられない。15fps で配信している場合は
+         * 常に警告になるので、配信側の fps に合わせて下げるか空欄にする。
+         */
+        fps: { dir: 'below', warn: 20, crit: 10 },
+        /** 受信音声の補間率(%)。欠けた音声を推測で埋めたサンプルの割合 */
+        concealPct: { dir: 'above', warn: 1, crit: 5 },
+        /*
+         * 送信映像に CPU・帯域による品質制限がかかっていた時間の割合(%)。
+         * 期間全体で1つの値なので送信レポートだけが使う（小窓は limit の理由を色で出す）。
+         */
+        limitPct: { dir: 'above', warn: 10, crit: 30 },
+      }
     },
-    /** MAIN world から来た値を既知の形に作り直す。#6 で実装するまでは何も通さない */
-    sanitize(_raw) {
-      return null;
-    },
+    sanitize: sanitizePayload,
   });
 })();
