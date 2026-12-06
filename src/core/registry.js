@@ -16,7 +16,16 @@
     register(def) {
       if (!def || !ID.test(def.id)) throw new Error('collector id が不正です: ' + def?.id);
       if (defs.has(def.id)) return; // 同一フレームへの二重注入
-      defs.set(def.id, Object.freeze({ ...def }));
+      defs.set(def.id, { ...def });
+    },
+    /**
+     * 登録済みの定義に後から部品を足す。小窓の描画（view.js）のように、
+     * 設定画面では読み込まない部品を別ファイルに分けるために使う。既存のキーは上書きしない。
+     */
+    extend(id, props) {
+      const def = defs.get(id);
+      if (!def) throw new Error('未登録の collector です: ' + id);
+      for (const [k, v] of Object.entries(props)) if (!(k in def)) def[k] = v;
     },
     get(id) {
       return defs.get(id) || null;
