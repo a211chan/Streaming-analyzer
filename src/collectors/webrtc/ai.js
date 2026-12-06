@@ -36,7 +36,7 @@
     rtt_ms: '往復遅延(ms)',
     quality_limitation: '送信品質の制限理由（cpu / bandwidth / other）。瞬間値',
     avail_out_bps: '推定送信可能帯域(bps)',
-    avail_in_bps: '推定受信可能帯域(bps)',
+    avail_in_bps: '推定受信可能帯域(bps)。Chrome 系ではほぼ常に空（ブラウザが値を返さない）。空でも異常ではない',
     route: '経路（ローカル候補→リモート候補。host / srflx / relay）',
     state: '接続状態',
     visible: 'タブが表示されていたか（1/0）。0 の間はブラウザが描画を間引く',
@@ -89,7 +89,8 @@
     { threshold: 'bufferMs', field: 'jbMs', label: 'ジッターバッファ遅延', unit: 'ms', filter: (m) => m.dir === 'in' },
     { threshold: 'lossPct', field: 'lossPct', label: 'パケットロス', unit: '%', filter: (m) => m.dir === 'in' },
     { threshold: 'rttMs', field: 'rttMs', label: '往復遅延', unit: 'ms' },
-    { threshold: 'fps', field: 'fps', label: '受信映像フレームレート', unit: 'fps', filter: (m) => m.dir === 'in' && m.kind === 'video' },
+    // 非表示のタブではブラウザが描画を間引くので、fps は表示中の行だけで要約する（#21）
+    { threshold: 'fps', field: 'fps', label: '受信映像フレームレート', unit: 'fps', filter: (m, s) => m.dir === 'in' && m.kind === 'video' && s.visible !== false },
     { threshold: 'concealPct', field: 'concealPct', label: '受信音声の補間率', unit: '%', filter: (m) => m.dir === 'in' && m.kind === 'audio' },
     { threshold: 'limitPct', field: 'limBwPct', label: '送信映像の帯域制限の時間割合', unit: '%', filter: (m) => m.dir === 'out' && m.kind === 'video' },
   ];

@@ -18,6 +18,8 @@
   const STALE_MS = 5000;
   /** ページ側は iframe を大量に作れば frameId を無限に増やせる。頭打ちにする */
   const MAX_FRAMES = 24;
+  /** stall / フリーズ / HTTP エラーを数える窓(ms)。しきい値はこの窓の中の回数と比べる */
+  const WINDOW_MS = 60000;
 
   function createModel(ctx) {
     /** 現在値。 key = frameId */
@@ -87,8 +89,13 @@
         errors: net.errors,
         // HTTP エラーは累積で届く。しきい値と AI 向けの要約は増分で見る（書き出しの列には出さない）
         errorDelta: net.errors != null && prev?.errors != null ? Math.max(0, net.errors - prev.errors) : null,
+        segSeq: net.segSeq ?? null,
       };
       h.samples.push(sample);
+      // 直近60秒の回数。1サンプルの増分だと crit（2回）にほぼ届かないので窓で数える（#22）
+      sample.stallWin = windowSum(h.samples, 'stallDelta', now);
+      sample.freezeWin = windowSum(h.samples, 'freezeDelta', now);
+      sample.errorWin = windowSum(h.samples, 'errorDelta', now);
 
       const cutoff = now - ctx.cfg().historyMinutes * 60000;
       while (h.samples.length && h.samples[0].t < cutoff) h.samples.shift();
@@ -143,9 +150,10 @@
       const headroomLv = level('headroom', net.headroom);
       const droppedLv = level('droppedPct', player?.droppedPct);
       const latencyLv = level('latencySec', player?.latencySec);
-      const stallLv = level('stall', player?.stallDelta);
-      const freezeLv = level('freeze', player?.freezeDelta);
-      const errorLv = level('errors', samples[samples.length - 1]?.errorDelta);
+      const latest = samples[samples.length - 1];
+      const stallLv = level('stall', latest?.stallWin);
+      const freezeLv = level('freeze', latest?.freezeWin);
+      const errorLv = level('errors', latest?.errorWin);
       const crit = [bufferLv, headroomLv, droppedLv, latencyLv, stallLv, freezeLv, errorLv].filter((l) => l === 'crit').length;
 
       const mode = net.live === true ? 'LIVE' : net.live === false ? 'VOD' : '';
@@ -220,6 +228,16 @@
         return rows;
       },
     };
+  }
+
+  /** 直近 WINDOW_MS のあいだの増分の合計。値が1つも無ければ null */
+  function windowSum(samples, field, now) {
+    let sum = null;
+    for (let i = samples.length - 1; i >= 0 && now - samples[i].t <= WINDOW_MS; i--) {
+      const v = samples[i][field];
+      if (v != null) sum = (sum ?? 0) + v;
+    }
+    return sum;
   }
 
   // ------------------------------------------------------------- 整形（HLS 固有）

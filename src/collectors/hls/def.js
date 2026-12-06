@@ -51,6 +51,7 @@
       segKind: n.segKind === 'init' || n.segKind === 'segment' ? n.segKind : null,
       segBytes: num(n.segBytes),
       segMs: num(n.segMs),
+      segSeq: num(n.segSeq),
       headroom: num(n.headroom),
       plReloadSec: num(n.plReloadSec),
       errors: num(n.errors),
@@ -131,6 +132,8 @@
     ['segment_repeat', (m, s) => tf(s.repeat)],
     ['playlist_reload_sec', (m, s) => round(s.plReloadSec, 2)],
     ['http_errors', (m, s) => s.errors],
+    // 2.0.0 で追加（既存の列の位置を変えないよう末尾に足す）。同じ値が続く行を見分けるため
+    ['segment_seq', (m, s) => s.segSeq],
   ];
 
   // ------------------------------------------------------------ 設定画面の表示
@@ -159,9 +162,9 @@
     ['headroom', '余裕度', '倍', 'セグメント尺 ÷ ダウンロード時間。1.0 を割ると再生に追いつかず必ず stall する'],
     ['droppedPct', 'ドロップ', '%', 'デコードしたが表示を捨てたフレームの割合'],
     ['latencySec', 'ライブ遅延', '秒', 'ライブ端からの距離。LIVE のときのみ意味がある'],
-    ['stall', 'stall', '回', '直近1サンプルでの stall 増分（累積値ではない）'],
-    ['freeze', 'フリーズ', '回', 'バッファは足りているのにデコードが進まなかった回数の増分。タブが非表示のときは数えない'],
-    ['errors', 'HTTPエラー', '件', '直近1サンプルでの HTTP エラー増分（累積値ではない）'],
+    ['stall', 'stall', '回', '直近60秒の stall 回数（累積値ではない）'],
+    ['freeze', 'フリーズ', '回', 'バッファは足りているのにデコードが進まなかった直近60秒の回数。タブが非表示のときは数えない'],
+    ['errors', 'HTTPエラー', '件', '直近60秒の HTTP エラー件数（累積値ではない）'],
   ];
 
   globalThis.SA.registry.register({
@@ -195,9 +198,13 @@
         headroom: { dir: 'below', warn: 2, crit: 1 },
         droppedPct: { dir: 'above', warn: 1, crit: 5 },
         latencySec: { dir: 'above', warn: 30, crit: 60 },
+        /*
+         * stall / フリーズ / HTTP エラーは直近60秒の回数で判定する（#22）。1サンプルの増分では
+         * 1秒に2回増えることがほぼ無く、crit が事実上鳴らなかった。
+         */
         stall: { dir: 'above', warn: 1, crit: 2 },
         freeze: { dir: 'above', warn: 1, crit: 2 },
-        errors: { dir: 'above', warn: 1, crit: 1 },
+        errors: { dir: 'above', warn: 1, crit: 3 },
       },
     },
     sanitize: sanitizePayload,

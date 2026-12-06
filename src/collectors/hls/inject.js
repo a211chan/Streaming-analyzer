@@ -78,6 +78,8 @@
   let httpErrors = 0;
   /** 最後に観測したセグメントの尺（EXTINF 由来、秒） */
   let lastSegDuration = null;
+  /** 取得したセグメントの通し番号。毎秒の行に同じセグメントの値が載るので、行の重複を見分けるため */
+  let segSeq = 0;
 
   // ------------------------------------------------------------ URL の分類
 
@@ -176,6 +178,7 @@
     seenSegments.add(seenKey);
     if (seenSegments.size > 500) seenSegments.delete(seenSegments.values().next().value);
     segments.push({
+      seq: ++segSeq,
       t: Date.now(),
       url: abs,
       // init（#EXT-X-MAP）は尺を持たない。計測に混ぜると余裕度が桁で狂う
@@ -740,6 +743,8 @@
       segKind: newest ? newest.kind : null,
       segBytes: last?.bytes ?? null,
       segMs: last?.ms ?? null,
+      /** segBytes / segMs / headroom の元になったセグメントの通し番号（同じ値の行を見分ける） */
+      segSeq: last?.seq ?? null,
       /*
        * 余裕度 = そのセグメント自身の尺 ÷ ダウンロードにかかった時間。
        * 1.0 を割るとダウンロードが再生に追いつかず、いずれ必ず stall する。

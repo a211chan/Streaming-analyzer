@@ -40,20 +40,29 @@
     freeze_total_sec: 'フリーズしていた累積秒数',
     visible: 'タブが表示されていたか。false の間はブラウザが描画を止めるので fps・dropped は評価に使えない',
     dropped_pct: 'デコードしたが表示を捨てたフレームの割合(%)。直近1サンプル',
-    from_cache: '直近の取得がキャッシュから返ったか（true / false / 空 = 判定不能）',
+    from_cache: '直近の取得がキャッシュから返ったか（true / false / 空 = 判定不能）。配信側が Timing-Allow-Origin を付けていない別オリジンでは判定できず、常に空になる',
     segment_repeat: '直近の取得が2回目以降の同じURLか（VOD の巡回監視など）',
     playlist_reload_sec: 'メディアプレイリストの再読込間隔(秒)。LIVE のときだけ意味がある',
     http_errors: 'プレイリスト・セグメント取得の HTTP エラー累積件数',
+    segment_seq: 'segment_bytes・segment_download_ms・headroom の元になったセグメントの通し番号。次のセグメントを取るまで同じ値の行が続くので、セグメント単位で見るときはこの列で重複を除く',
   };
 
   const metrics = [
     { threshold: 'bufferSec', field: 'bufferSec', label: 'バッファ長', unit: '秒', filter: (m, s) => s.state === 'playing' || s.state === 'stalled' },
-    { threshold: 'headroom', field: 'headroom', label: '余裕度（尺÷DL時間）', unit: '倍', filter: (m, s) => s.cached !== true && s.repeat !== true },
+    // セグメント単位で数える（同じセグメントの値が毎秒の行に繰り返し載るため）。一時停止中の行も外す（#22）
+    {
+      threshold: 'headroom',
+      field: 'headroom',
+      label: '余裕度（尺÷DL時間、セグメント単位）',
+      unit: '倍',
+      filter: (m, s) => s.cached !== true && s.repeat !== true && s.state !== 'paused',
+      dedupe: (m, s) => (s.segSeq == null ? null : `${m.frame}|${s.segSeq}`),
+    },
     { threshold: 'droppedPct', field: 'droppedPct', label: 'ドロップフレーム率', unit: '%', filter: (m, s) => s.visible !== false },
     { threshold: 'latencySec', field: 'latencySec', label: 'ライブ遅延', unit: '秒', filter: (m, s) => s.live === true },
-    { threshold: 'stall', field: 'stallDelta', label: 'stall 増分', unit: '回' },
-    { threshold: 'freeze', field: 'freezeDelta', label: 'フリーズ増分', unit: '回', filter: (m, s) => s.visible !== false },
-    { threshold: 'errors', field: 'errorDelta', label: 'HTTPエラー増分', unit: '件' },
+    { threshold: 'stall', field: 'stallWin', label: 'stall（直近60秒の回数）', unit: '回' },
+    { threshold: 'freeze', field: 'freezeWin', label: 'フリーズ（直近60秒の回数）', unit: '回', filter: (m, s) => s.visible !== false },
+    { threshold: 'errors', field: 'errorWin', label: 'HTTPエラー（直近60秒の件数）', unit: '件' },
   ];
 
   const focus = [
@@ -61,6 +70,7 @@
     'buffer_sec は十分なのに freeze_count が増える場合は、ネットワークではなくデコード・描画側（端末性能やタブの非表示）を疑う',
     'variant_switches が頻繁に増える場合は ABR が不安定。download_bps と variant_bps の比を見て、バリアント階段の間隔や ABR の設定を検討する',
     'from_cache = true または segment_repeat = true の行は回線の実力を表さないので、download_bps・headroom の評価から外す',
+    'segment_bytes・segment_download_ms・headroom は次のセグメントを取るまで同じ値が続く。セグメント単位で数えるときは segment_seq で重複を除く',
     'LIVE では live_latency_sec と playlist_reload_sec、target_duration_sec の関係からセグメント尺と遅延のトレードオフを検討する',
   ];
 
