@@ -47,6 +47,7 @@
         "src/core/channel.js",
         "src/core/config.js",
         "src/core/registry.js",
+        "src/core/export.js",
         "src/collectors/webrtc/def.js",
         "src/collectors/hls/def.js",
         "src/content/bridge.js"
@@ -66,6 +67,7 @@
         "src/core/registry.js",
         "src/core/hud-kit.js",
         "src/core/overlay-style.js",
+        "src/core/export.js",
         "src/collectors/webrtc/def.js",
         "src/collectors/hls/def.js",
         "src/collectors/webrtc/view.js",
