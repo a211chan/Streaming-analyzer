@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Streaming Analyzer — DataChannel のみ（検出しないことの確認）</title>
+<link rel="stylesheet" href="webrtc.css">
+</head>
+<body>
+
+<h1>DataChannel のみの WebRTC</h1>
+<p>
+  映像・音声を持たない RTCPeerConnection（チャット・ゲームなどで使われる形）をループバックで張ります。<br>
+  拡張を読み込んだ状態で開いても、小窓に WebRTC が<strong>出なければ</strong>正しい動作です（PR #12 の決定）。
+</p>
+<div id="log">初期化中...</div>
+
+<script>
+(async () => {
+  const log = (t) => { document.getElementById('log').textContent = t; };
+  const a = new RTCPeerConnection();
+  const b = new RTCPeerConnection();
+  a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate);
+  b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate);
+  const ch = a.createDataChannel('chat');
+  b.ondatachannel = (e) => { e.channel.onmessage = (m) => log('受信: ' + m.data); };
+  await a.setLocalDescription(await a.createOffer());
+  await b.setRemoteDescription(a.localDescription);
+  await b.setLocalDescription(await b.createAnswer());
+  await a.setRemoteDescription(b.localDescription);
+  let n = 0;
+  ch.onopen = () => setInterval(() => ch.send('ping ' + ++n), 500);
+})();
+</script>
+</body>
+</html>

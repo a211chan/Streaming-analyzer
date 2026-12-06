@@ -7,7 +7,7 @@
  *
  * MAIN world はページのスクリプトと同居しており、event.source === window は
  * 偽装できる。届いた値はコレクターの sanitize() で必ず作り直し、以降の層には
- * 既知の形しか流さない。sanitize() の中身は #6 / #7 で移植する。
+ * 既知の形しか流さない。
  */
 (() => {
   'use strict';
@@ -34,7 +34,14 @@
     if (data.type === 'stats' && payload == null) return;
 
     try {
-      chrome.runtime.sendMessage({ [KEY]: NAME, protocol: def.id, type: data.type, payload });
+      chrome.runtime.sendMessage({
+        [KEY]: NAME,
+        protocol: def.id,
+        type: data.type,
+        payload,
+        // 複数フレームの計測を区別するためのラベル。about:blank / blob: では host が空になる
+        host: (location.host || location.protocol || 'frame').slice(0, 64),
+      });
     } catch {
       // 拡張の再読み込み後は古いコンテンツスクリプトの文脈が無効になる
     }
