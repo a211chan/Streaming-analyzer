@@ -6,6 +6,26 @@
 
 > 開発中。進め方は [Issues](https://github.com/a211chan/Streaming-analyzer/issues) とマイルストーン（Step 1〜4）、設計は [docs/architecture.md](docs/architecture.md) を参照。
 
+## 旧 WebRTC Analyzer / HLS Analyzer からの移行
+
+拡張機能の ID が違うため、旧版の設定と計測履歴は自動では引き継がれない。
+
+1. 旧版で残したい計測履歴があれば、旧版の設定画面「保存済みの履歴」から CSV / JSON で書き出しておく（Streaming Analyzer には読み込めない。履歴は既定で 24 時間で消える）
+2. Streaming Analyzer をインストールする
+3. 旧版を無効にするか削除する（両方が動くと、同じページに小窓が 2 つ出る）
+4. 旧版の設定を既定値から変えていた場合だけ、Streaming Analyzer の設定画面で入れ直す
+
+| 旧版の設定 | Streaming Analyzer の設定画面 |
+|---|---|
+| 起動（表示 ON/OFF・自動起動・表示先） | 「起動」 |
+| 一般（更新間隔・スパークライン・倍率・履歴・アラート） | 「一般」（WebRTC と HLS で共通） |
+| ログウィンドウ（WebRTC のみ） | 「ログウィンドウ」（HLS でも使える） |
+| 表示項目・しきい値 | 「WebRTC」「HLS」の節（項目名と既定値は旧版と同じ） |
+| 品質レポートの作成者・まとめ方・裏タブ・章 | 「品質レポート（PDF）」（共通） |
+| 品質レポートの題名・グラフ | 「WebRTC」「HLS」の節 |
+
+既定値で旧版と違うのは HLS だけで、stall・フリーズ・HTTP エラーを直近 60 秒の回数で判定するようになり、HTTP エラーの重大値が 1 件から 3 件になった（#22）。
+
 ## 構成
 
 ```
