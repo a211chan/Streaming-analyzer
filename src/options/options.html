@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Streaming Analyzer — 設定</title>
+<link rel="stylesheet" href="options.css">
+</head>
+<body>
+<main>
+  <h1>Streaming Analyzer</h1>
+  <p class="ver">バージョン <span id="version"></span></p>
+
+  <section>
+    <h2>表示</h2>
+    <label><input type="checkbox" id="enabled"> 小窓を表示する</label>
+    <label><input type="checkbox" id="autoStart"> ブラウザ起動時に自動で表示する</label>
+  </section>
+
+  <section>
+    <h2>対象プロトコル</h2>
+    <p class="hint">オフにしたプロトコルは自動判定の対象から外れます。</p>
+    <div id="collectors"></div>
+  </section>
+
+  <p class="hint">表示項目・しきい値・履歴・レポートの設定は今後のバージョンで追加します。</p>
+</main>
+<script src="../core/config.js"></script>
+<script src="../core/registry.js"></script>
+<script src="../collectors/webrtc/def.js"></script>
+<script src="../collectors/hls/def.js"></script>
+<script src="options.js"></script>
+</body>
+</html>

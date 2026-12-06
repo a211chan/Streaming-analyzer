@@ -1,0 +1,55 @@
+{
+  "manifest_version": 3,
+  "name": "Streaming Analyzer",
+  "version": "2.0.0",
+  "description": "視聴中のページが WebRTC か HLS かを自動判定し、配信の品質メトリクスを小窓にリアルタイム表示します。",
+  "permissions": ["storage", "unlimitedStorage", "downloads", "system.display"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": {
+    "service_worker": "src/bg/sw.js"
+  },
+  "action": {
+    "default_title": "Streaming Analyzer — クリックで小窓の表示/非表示"
+  },
+  "options_ui": {
+    "page": "src/options/options.html",
+    "open_in_tab": true
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["src/collectors/webrtc/inject.js", "src/collectors/hls/inject.js"],
+      "world": "MAIN",
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_origin_as_fallback": true
+    },
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": [
+        "src/core/channel.js", "src/core/config.js", "src/core/registry.js",
+        "src/collectors/webrtc/def.js", "src/collectors/hls/def.js",
+        "src/content/bridge.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_origin_as_fallback": true
+    },
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": [
+        "src/core/channel.js", "src/core/config.js", "src/core/registry.js",
+        "src/collectors/webrtc/def.js", "src/collectors/hls/def.js",
+        "src/content/overlay.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}
