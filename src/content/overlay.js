@@ -268,12 +268,22 @@
     const rows = def ? tabs.get(id).model.allRows() : [];
     if (!rows.length || !def.exportCols) return Promise.resolve(note('まだ履歴がありません'));
 
-    const { text, mime } = SA.export.build(kind, rows, def.exportCols);
-    return chrome.runtime
-      .sendMessage({ [KEY]: NAME, type: 'download', url: SA.export.dataUrl(text, mime), filename: SA.export.filename(id, kind) })
+    // AI 向けの文脈（プロンプト・しきい値と分布・列の説明）。JSON には同梱、CSV には別ファイルで添える
+    const context = SA.export.buildContext(def, cfg, rows, def.exportCols);
+    const { text, mime } = SA.export.build(kind, rows, def.exportCols, context);
+    const stamp = Date.now();
+    const files = [{ url: SA.export.dataUrl(text, mime), filename: SA.export.filename(id, kind, stamp) }];
+    if (kind === 'csv') {
+      files.push({
+        url: SA.export.dataUrl(SA.export.promptFile(context), 'text/markdown;charset=utf-8'),
+        filename: SA.export.filename(id, 'prompt', stamp),
+      });
+    }
+    return Promise.all(files.map((f) => chrome.runtime.sendMessage({ [KEY]: NAME, type: 'download', ...f })))
       .then((res) => {
-        if (res && res.ok) return note(`${def.label}: ${rows.length} 行を書き出しました`);
-        return note(`保存できませんでした: ${res?.error ?? '不明なエラー'}`);
+        const bad = res.find((r) => !r || !r.ok);
+        if (bad) return note(`保存できませんでした: ${bad?.error ?? '不明なエラー'}`);
+        return note(`${def.label}: ${rows.length} 行を書き出しました` + (kind === 'csv' ? '（AI 用の説明 .prompt.md も保存）' : '（AI 用のプロンプト入り）'));
       })
       .catch(() => note('保存できませんでした。拡張を再読み込みしてください'));
   }

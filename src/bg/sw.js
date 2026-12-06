@@ -15,7 +15,7 @@ const CHANNEL = 'streaming-analyzer';
 const KEY = '__saChannel';
 
 /** 自分で組み立てたファイル名だけを通す（core/export.js の filename()）。ページ由来の文字列をパスに使わない */
-const FILENAME = /^[a-z][a-z0-9-]{0,15}-\d{8}-\d{6}\.(csv|json)$/;
+const FILENAME = /^[a-z][a-z0-9-]{0,15}-\d{8}-\d{6}\.(csv|json|prompt\.md)$/;
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || msg[KEY] !== CHANNEL) return;

@@ -62,8 +62,12 @@
 
   // ------------------------------------------------------------ 組み立て
 
-  /** rows: [{ meta, s }] を時刻順に並べ済みで受け取り、{ text, mime } を返す */
-  function build(kind, rows, cols) {
+  /**
+   * rows: [{ meta, s }] を時刻順に並べ済みで受け取り、{ text, mime } を返す。
+   * JSON は context（buildContext の戻り値）を渡すと、AI 向けのプロンプト・しきい値・列の説明を
+   * 先頭に持つ形 { format, prompt, ..., rows } になる。渡さなければ旧拡張と同じ行の配列。
+   */
+  function build(kind, rows, cols, context) {
     if (kind === 'csv') {
       const lines = [cols.map((c) => c[0]).join(',')];
       for (const { meta, s } of rows) lines.push(cols.map((c) => csvCell(c[1](meta, s))).join(','));
@@ -71,7 +75,119 @@
       return { text: '﻿' + lines.join('\r\n'), mime: 'text/csv;charset=utf-8' };
     }
     const out = rows.map(({ meta, s }) => Object.fromEntries(cols.map((c) => [c[0], c[1](meta, s) ?? null])));
-    return { text: JSON.stringify(out, null, 1), mime: 'application/json' };
+    const doc = context ? { ...context, rows: out } : out;
+    return { text: JSON.stringify(doc, null, 1), mime: 'application/json' };
+  }
+
+  // ------------------------------------------------------------ AI 向けの文脈（PR #16 の要望）
+
+  /*
+   * 出力を生成AIに渡して「改善ポイント」と「しきい値・記録設定のアドバイス」を聞きやすくする。
+   * プロンプトの本文と、AI が誤読しないための材料（いまのしきい値・列の意味・分布の要約）をまとめる。
+   * 材料はコレクターの def.ai（glossary / metrics / focus）が持つ。
+   */
+  const FORMAT = 'streaming-analyzer/v1';
+
+  /** 数値の分位点（線形補間なしの最近傍）。値が無ければ null */
+  function quantile(sorted, q) {
+    if (!sorted.length) return null;
+    return sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+  }
+
+  /** しきい値と突き合わせる指標ごとの分布の要約 */
+  function summarize(def, cfg, rows) {
+    const th = cfg.collectors?.[def.id]?.thresholds || {};
+    return (def.ai?.metrics || []).map((m) => {
+      const vals = [];
+      for (const { meta, s } of rows) {
+        if (m.filter && !m.filter(meta)) continue;
+        const v = s[m.field];
+        if (typeof v === 'number' && Number.isFinite(v)) vals.push(v);
+      }
+      vals.sort((a, b) => a - b);
+      const t = th[m.threshold] || {};
+      const lim = (x) => (x == null ? null : x);
+      const over = (x) => (x == null || !vals.length ? null : vals.filter((v) => (t.dir === 'below' ? v <= x : v >= x)).length);
+      return {
+        metric: m.label,
+        unit: m.unit,
+        threshold_key: m.threshold,
+        direction: t.dir === 'below' ? '低いほど悪い' : '高いほど悪い',
+        warn: lim(t.warn),
+        crit: lim(t.crit),
+        samples: vals.length,
+        p50: round(quantile(vals, 0.5), 3),
+        p95: round(quantile(vals, 0.95), 3),
+        max: round(vals[vals.length - 1] ?? null, 3),
+        over_warn: over(t.warn),
+        over_crit: over(t.crit),
+      };
+    });
+  }
+
+  /**
+   * AI 向けの文脈。{ format, protocol, generated_at, period, settings, prompt, thresholds, columns }
+   * session は保存済みセッションの概要（設定画面からの書き出し）。小窓からなら null。
+   */
+  function buildContext(def, cfg, rows, cols, session = null) {
+    const t0 = rows[0]?.s.t;
+    const t1 = rows[rows.length - 1]?.s.t;
+    const summary = summarize(def, cfg, rows);
+    const glossary = def.ai?.glossary || {};
+    const ctx = {
+      format: FORMAT,
+      protocol: def.id,
+      generated_at: new Date().toISOString(),
+      extension_version: chrome.runtime.getManifest?.().version ?? null,
+      browser: session?.browser ?? browserLabel(),
+      period: t0 ? { from: new Date(t0).toISOString(), to: new Date(t1).toISOString(), rows: rows.length } : null,
+      settings: {
+        interval_ms: session?.intervalMs ?? cfg.intervalMs,
+        history_minutes: cfg.historyMinutes,
+        persist: cfg.persist,
+        persist_hours: cfg.persistHours,
+        alerts: cfg.alerts,
+      },
+      thresholds: summary,
+      columns: cols.map((c) => ({ name: c[0], description: glossary[c[0]] ?? null })),
+    };
+    ctx.prompt = promptText(def, ctx);
+    return ctx;
+  }
+
+  function promptText(def, ctx) {
+    const th = ctx.thresholds
+      .map(
+        (m) =>
+          `| ${m.metric} | ${m.unit} | ${m.direction} | ${m.warn ?? '—'} | ${m.crit ?? '—'} | ${m.p50 ?? '—'} | ${m.p95 ?? '—'} | ${m.max ?? '—'} | ${m.over_warn ?? '—'} / ${m.samples} |`
+      )
+      .join('\n');
+    const focus = (def.ai?.focus || []).map((f) => `- ${f}`).join('\n');
+    const period = ctx.period ? `${ctx.period.from} 〜 ${ctx.period.to}（${ctx.period.rows} 行）` : '不明';
+    return `# ${def.label} 配信品質ログの分析依頼
+
+あなたは ${def.label} のライブ配信品質に詳しいエンジニアです。添付のログ（Streaming Analyzer v${ctx.extension_version ?? '?'} が Chrome 上で計測）を読み、次の3点を日本語で答えてください。
+
+1. **改善ポイント**: 品質が落ちた時間帯と、その原因として考えられるもの（ネットワーク・送信側・受信端末・ブラウザの表示状態のどれか）。根拠にした列と時刻を添えてください。
+2. **しきい値の見直し**: 下の「いまのしきい値と実測の分布」を見て、警告(warn)・重大(crit)の値を変えるべきか。平常時に警告が出続けていないか、逆に劣化を見逃していないかの観点で、推奨値と理由を示してください。
+3. **記録設定のアドバイス**: 計測間隔 ${ctx.settings.interval_ms} ms・履歴の保持 ${ctx.settings.history_minutes} 分・保存 ${ctx.settings.persist ? `ON（${ctx.settings.persist_hours} 時間）` : 'OFF'} で、今回の切り分けに足りたか。変えるならどの値をどう変えるか。
+
+## 計測の条件
+- 期間: ${period}
+- ブラウザ: ${ctx.browser ?? '不明'}
+
+## いまのしきい値と実測の分布
+| 指標 | 単位 | 向き | warn | crit | p50 | p95 | 最大 | warn 超過 / 件数 |
+|---|---|---|---|---|---|---|---|---|
+${th || '| （対象なし） | | | | | | | | |'}
+
+## 読み方の注意
+- 列の意味は JSON の \`columns\`（CSV の場合は同時に保存した説明）を参照してください。「直近1サンプルの増分」と書いた列は累積値ではありません。
+${focus}
+
+## 取り扱い
+- ログには計測したページのホスト名が含まれます。社外のサービスに渡す前に、必要ならホスト名を伏せてください。
+`;
   }
 
   /** UTF-8 の文字列を data: URL にする。chrome.downloads は data: を受け付ける */
@@ -85,10 +201,24 @@
     return `data:${mime};base64,${btoa(bin)}`;
   }
 
-  /** 例: webrtc-20261206-091500.csv（旧拡張と同じ形。プロトコル名が接頭辞） */
+  /**
+   * 例: webrtc-20261206-091500.csv（旧拡張と同じ形。プロトコル名が接頭辞）。
+   * kind 'prompt' は CSV に添える AI 向けの説明（webrtc-20261206-091500.prompt.md）。
+   */
   function filename(protocol, kind, t = Date.now()) {
     if (!FILE_PREFIX.test(protocol)) throw new Error('不正なプロトコル名です');
-    return `${protocol}-${fileStamp(t)}.${kind}`;
+    return `${protocol}-${fileStamp(t)}.${kind === 'prompt' ? 'prompt.md' : kind}`;
+  }
+
+  /** CSV に添える説明ファイルの本文。プロンプトの後ろに列の説明を付ける */
+  function promptFile(context) {
+    const cols = context.columns.map((c) => `| ${c.name} | ${c.description ?? ''} |`).join('\n');
+    return `${context.prompt}
+## 列の説明（CSV）
+| 列 | 意味 |
+|---|---|
+${cols}
+`;
   }
 
   // ------------------------------------------------------------ 永続化
@@ -239,7 +369,10 @@
   }
 
   SA.export = Object.freeze({
+    FORMAT,
     build,
+    buildContext,
+    promptFile,
     dataUrl,
     filename,
     fileStamp,

@@ -5,6 +5,7 @@
 ### 追加
 - リポジトリ雛形（#2）: manifest（MV3, v2.0.0）、共通コア（`SA.channel` / `SA.config` / `SA.registry`）、WebRTC / HLS コレクターの枠、Service Worker（表示ON/OFF・自動起動・バッジ）、最小の設定画面、検証ページ、パッケージスクリプト
 - 履歴の保存と CSV / JSON 出力（#4）: `src/core/export.js`。保存キーは `sa:` 接頭辞、セッションはページ × プロトコル単位。小窓の ⋯ から開いているタブのプロトコルを書き出す
+- 出力に AI 向けの分析依頼プロンプトを同梱（PR #16 の要望）: JSON は `{ format, prompt, thresholds, columns, rows }` の形、CSV は同名の `.prompt.md` を一緒に保存。いまのしきい値と実測の分布（p50 / p95 / 最大 / 超過件数）と列の説明を含む
 - 小窓の共通化（#3）: 枠（ドラッグ・折りたたみ・倍率・PiP・全画面対応）を `src/content/overlay.js`、整形・スパークライン・しきい値判定を `src/core/hud-kit.js` に集約。WebRTC の本文描画は `collectors/webrtc/view.js`。WebRTC / HLS を両方検出したときのタブ切替
 - WebRTC コレクター（#6）: `RTCPeerConnection` の Proxy ラップ + `getStats()` 収集と検証（sanitize）を移植。映像・音声のストリームを見たときだけ検出する。検証ページ `test/webrtc-datachannel.html` を追加
 - アーキテクチャ設計（#1）: `docs/architecture.md`

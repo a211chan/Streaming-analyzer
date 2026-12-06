@@ -71,6 +71,7 @@
         "src/collectors/webrtc/def.js",
         "src/collectors/hls/def.js",
         "src/collectors/webrtc/view.js",
+        "src/collectors/webrtc/ai.js",
         "src/content/overlay.js"
       ],
       "run_at": "document_idle",
