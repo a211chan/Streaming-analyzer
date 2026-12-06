@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### 追加
+- 旧拡張からの移行（#9）: README に移行手順と旧版の設定の対応表を追加。`store/LISTING.md` に旧 2 拡張のストア説明へ足す案内文を追加（旧版の最終版は出さない）
 - ストア申請の準備（#10）: プライバシーポリシー（`PRIVACY.md`）を両プロトコル向けに書き直し。提出メモ `store/LISTING.md`（詳細説明・単一用途・権限の正当化・データ使用の申告・審査用テスト手順・提出前の確認）と、ストア画像（スクリーンショット 4 枚・プロモーションタイル 2 枚、`node scripts/store-images.cjs` で再生成）を追加。アイコンを WebRTC（青・緑）と HLS（黄・橙）の 4 本の棒に変更
 - 品質レポートの共通化（#5）: 印刷用レポート（ブラウザの「PDFに保存」）を `src/report/` に統合。章の枠組み・グラフ・判定の小道具は共通部品（`report-lib.js`）、判定と章の中身はコレクター側（`collectors/webrtc/report.js` の受信・送信、`collectors/hls/report.js` の再生）。小窓・ログウィンドウの ⋯ と、設定画面の保存済みの履歴から開ける。設定画面に「品質レポート（PDF）」の節と、プロトコルごとの題名・グラフの選択を追加
 - 自動判定の確認（#8）: 配信の無いページの負荷と iframe 内の配信を計測し、`docs/architecture.md` §4.5 に記録。検証ページ `test/bench.html`（fetch / XHR の負荷）と `test/iframe.html`（別オリジンの iframe）を追加

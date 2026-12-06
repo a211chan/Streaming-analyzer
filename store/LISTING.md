@@ -144,3 +144,12 @@ python3 test/serve.py        # http://localhost:8732/
 6. 「プライバシーへの取り組み」に単一用途・権限の正当化・データ使用の申告を入力
 7. 「テスト手順」に上のブロックを貼る
 8. 「配布」で公開範囲（公開 / 限定公開）を選び、審査に提出
+
+## 旧 2 拡張のストア説明に足す文面（#9）
+Streaming Analyzer が公開されたら、旧 WebRTC Analyzer / HLS Analyzer の「詳細説明」の先頭に足してから公開停止する。<URL> は Streaming Analyzer のストアページ。
+```
+【このアイテムは今後更新されません】
+WebRTC Analyzer と HLS Analyzer は「Streaming Analyzer」に統合されました。WebRTC と HLS を自動で判定し、同じ小窓で表示します。
+こちらからインストールしてください: <URL>
+設定は引き継がれないため、変更していた場合は Streaming Analyzer の設定画面で入れ直してください。移行の手順: https://github.com/a211chan/Streaming-analyzer#旧-webrtc-analyzer--hls-analyzer-からの移行
+```
