@@ -1,43 +1,414 @@
 /*
- * Streaming Analyzer — 設定画面（雛形）
+ * Streaming Analyzer — 設定画面
  *
- * 旧2拡張の設定画面（バージョン確認・更新、表示項目、しきい値、履歴、レポート、
- * ログウィンドウ）は #4 で移植する。ここでは共通の ON/OFF とプロトコル別の有効化だけを持つ。
+ * 旧 WebRTC-analyzer の options.js を移植し、プロトコル別の節（対象の ON/OFF・表示項目・
+ * しきい値）をコレクター定義（def.ui）から組み立てるようにしたもの（#4）。
+ * chrome.storage.local に書くだけ。小窓は storage.onChanged で追従し、
+ * 収集間隔は bridge.js が MAIN world へ postMessage で流し込む。
+ *
+ * 持ち越し: ログウィンドウの設定（#4 その3）、品質レポートの設定とボタン（#5）
  */
-(async () => {
+(() => {
   'use strict';
+
   const SA = globalThis.SA;
+  const { KEYS, SCALE, merge, defaults, compareVersion } = SA.config;
+  const DEFAULTS = defaults();
+
   const $ = (id) => document.getElementById(id);
+  const statusEl = $('status');
 
-  $('version').textContent = 'v' + chrome.runtime.getManifest().version;
+  let cfg = structuredClone(DEFAULTS);
 
-  let cfg = await SA.config.load();
+  // ------------------------------------------------------------ 組み立て
 
-  for (const id of ['enabled', 'autoStart']) {
-    const el = $(id);
-    el.checked = cfg[id] === true;
-    el.addEventListener('change', () => chrome.storage.local.set({ [id]: el.checked }));
+  /** プロトコルごとの節。ui を持たないコレクター（移植前）は対象の ON/OFF だけ出す */
+  function buildProtocols() {
+    $('protocols').innerHTML = SA.registry
+      .list()
+      .map((def) => {
+        const id = escapeHtml(def.id);
+        const ui = def.ui;
+        const fields = ui
+          ? Object.keys(DEFAULTS.collectors[def.id].fields || {})
+              .map(
+                (k) =>
+                  `<label class="field"><input type="checkbox" data-col="${id}" data-field="${escapeHtml(k)}"> ${escapeHtml(ui.fieldLabels?.[k] || k)}</label>`
+              )
+              .join('')
+          : '';
+        const rows = (ui?.thresholds || [])
+          .map(([key, label, unit, desc]) => {
+            // fps は「低いほど悪い」。向きを取り違えると意味が反転するので明示する。
+            const below = DEFAULTS.collectors[def.id].thresholds?.[key]?.dir === 'below';
+            const dirMark = `<span class="dir">${below ? '以下' : '以上'}</span>`;
+            const input = (lv) =>
+              `<input type="number" data-col="${id}" data-th="${escapeHtml(key)}" data-lv="${lv}" step="any" min="0"> <span class="unit">${escapeHtml(unit)}</span>${dirMark}`;
+            return `
+            <tr>
+              <td class="name">${escapeHtml(label)}${below ? '<span class="inv" title="低いほど悪い指標">↓</span>' : ''}</td>
+              <td>${input('warn')}</td>
+              <td>${input('crit')}</td>
+              <td class="desc">${escapeHtml(desc)}</td>
+            </tr>`;
+          })
+          .join('');
+
+        return `
+        <section class="proto" data-proto="${id}">
+          <h2>${escapeHtml(def.label)}</h2>
+          <label class="row">
+            <span class="label">解析の対象</span>
+            <span class="ctl"><input type="checkbox" data-col="${id}" data-enabled> ${escapeHtml(def.label)} を自動判定して解析する</span>
+            <span class="hint">OFF にすると、このプロトコルを検出しても小窓に出さない</span>
+          </label>
+          ${
+            ui
+              ? `
+          <h3>表示項目</h3>
+          <p class="lead">小窓に出す項目。チェックを外すと表示されなくなる（履歴とエクスポートには常に全項目が入る）。</p>
+          <div class="fields">${fields}</div>
+          <h3>しきい値</h3>
+          <p class="lead">値が条件を満たすと色が変わる。空欄にするとその段階の判定を行わない。<br>
+            <span class="inv">↓</span> が付いた項目は<strong>低いほど悪い</strong>ので「以下」で判定する。</p>
+          <table class="thresholds">
+            <thead><tr><th>項目</th><th>警告 (warn)</th><th>重大 (crit)</th><th class="desc">補足</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>`
+              : '<p class="lead">表示項目としきい値は、このプロトコルの移植後に設定できるようになる。</p>'
+          }
+        </section>`;
+      })
+      .join('');
   }
 
-  const box = $('collectors');
-  for (const def of SA.registry.list()) {
-    const label = document.createElement('label');
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.checked = cfg.collectors[def.id]?.enabled !== false;
-    input.addEventListener('change', async () => {
-      const { collectors = {} } = await chrome.storage.local.get('collectors');
-      collectors[def.id] = { ...collectors[def.id], enabled: input.checked };
-      await chrome.storage.local.set({ collectors });
+  // ------------------------------------------------------------ 反映
+
+  function paint() {
+    $('intervalMs').value = cfg.intervalMs;
+    $('sparkSeconds').value = cfg.sparkSeconds;
+    $('historyMinutes').value = cfg.historyMinutes;
+    $('persist').checked = !!cfg.persist;
+    $('persistHours').value = cfg.persistHours;
+    $('sparkline').checked = !!cfg.sparkline;
+    $('alerts').checked = !!cfg.alerts;
+    $('autoStart').checked = !!cfg.autoStart;
+    $('scale').value = cfg.scale;
+    $('toggleEnabled').textContent = cfg.enabled ? 'OFFにする' : 'ONにする';
+    $('enabledState').textContent = cfg.enabled ? '現在: ON' : '現在: OFF';
+
+    for (const el of document.querySelectorAll('[data-enabled]')) {
+      el.checked = cfg.collectors[el.dataset.col]?.enabled !== false;
+    }
+    for (const el of document.querySelectorAll('[data-field]')) {
+      el.checked = cfg.collectors[el.dataset.col]?.fields?.[el.dataset.field] !== false;
+    }
+    for (const el of document.querySelectorAll('[data-th]')) {
+      const v = cfg.collectors[el.dataset.col]?.thresholds?.[el.dataset.th]?.[el.dataset.lv];
+      el.value = v == null ? '' : v;
+    }
+    // 対象から外したプロトコルの項目は、触っても意味がない
+    for (const sec of document.querySelectorAll('.proto')) {
+      const off = cfg.collectors[sec.dataset.proto]?.enabled === false;
+      for (const el of sec.querySelectorAll('[data-field], [data-th]')) el.disabled = off;
+    }
+
+    // スパークラインOFFなら範囲指定は意味がない
+    $('sparkSeconds').disabled = !cfg.sparkline;
+    $('persistHours').disabled = !cfg.persist;
+  }
+
+  // ------------------------------------------------------------ 収集と保存
+
+  function collect() {
+    const next = structuredClone(cfg);
+
+    next.intervalMs = clampInt($('intervalMs').value, SA.config.MIN_INTERVAL_MS, 10000, DEFAULTS.intervalMs);
+    next.sparkSeconds = clampInt($('sparkSeconds').value, 10, 600, DEFAULTS.sparkSeconds);
+    next.historyMinutes = clampInt($('historyMinutes').value, 1, 240, DEFAULTS.historyMinutes);
+    next.persist = $('persist').checked;
+    next.persistHours = clampInt($('persistHours').value, 1, 720, DEFAULTS.persistHours);
+    next.sparkline = $('sparkline').checked;
+    next.alerts = $('alerts').checked;
+    next.autoStart = $('autoStart').checked;
+    // 倍率は刻みに揃える（⊖ / ⊕ と同じ段階にする）
+    next.scale = Math.round(clampInt($('scale').value, SCALE.min, SCALE.max, DEFAULTS.scale) / SCALE.step) * SCALE.step;
+
+    for (const el of document.querySelectorAll('[data-enabled]')) {
+      next.collectors[el.dataset.col].enabled = el.checked;
+    }
+    for (const el of document.querySelectorAll('[data-field]')) {
+      next.collectors[el.dataset.col].fields[el.dataset.field] = el.checked;
+    }
+    for (const el of document.querySelectorAll('[data-th]')) {
+      const raw = el.value.trim();
+      const v = raw === '' ? null : Number(raw);
+      next.collectors[el.dataset.col].thresholds[el.dataset.th][el.dataset.lv] = Number.isFinite(v) ? v : null;
+    }
+    return next;
+  }
+
+  function clampInt(raw, lo, hi, fallback) {
+    const v = Math.round(Number(raw));
+    if (!Number.isFinite(v)) return fallback;
+    return Math.min(hi, Math.max(lo, v));
+  }
+
+  async function save() {
+    cfg = collect();
+    // enabled は小窓の × とツールバーのアイコンが持つ状態なので、ここでは書かない
+    const { enabled, ...rest } = cfg;
+    await chrome.storage.local.set(rest);
+    paint();
+    flash('保存しました');
+  }
+
+  function flash(text) {
+    statusEl.textContent = text;
+    statusEl.classList.add('on');
+    clearTimeout(flash.t);
+    flash.t = setTimeout(() => statusEl.classList.remove('on'), 1600);
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  }
+
+  // ------------------------------------------------------------ バージョンと更新
+
+  /*
+   * ストア版だけ。zip 版（展開して読み込み）はバージョン表記のみで、更新の確認も外部への通信もしない。
+   * 外部へは問い合わせない。確認は Chrome 自身の更新経路（requestUpdateCheck）を使う。
+   */
+  const UPDATE_EVERY_MS = 6 * 3600 * 1000;
+  const VERSION = chrome.runtime.getManifest().version;
+  const INSTALL_LABEL = { normal: 'Chrome ウェブストア版', admin: '管理者による配布', development: 'zip 版' };
+  let checking = false;
+
+  async function initVersion() {
+    const self = await chrome.management?.getSelf?.().catch(() => null);
+    const type = self?.installType || 'development';
+    const label = INSTALL_LABEL[type] || 'zip 版';
+    $('version').textContent = `v${VERSION}（${label}）`;
+    // 管理者による配布もストアと同じ更新経路に乗る
+    if (type !== 'normal' && type !== 'admin') return;
+
+    $('updateRow').hidden = false;
+    $('checkUpdate').addEventListener('click', () => checkUpdate());
+    $('applyUpdate').addEventListener('click', applyUpdate);
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && (changes.updatePending || changes.updateCheck)) paintUpdate();
     });
-    label.append(input, ' ' + def.label);
-    box.append(label);
+
+    const { updateCheck } = await chrome.storage.local.get('updateCheck');
+    // 前回の確認から版が変わっていれば（その間に更新が当たった）結果は使えない
+    const fresh = updateCheck?.ver === VERSION && Date.now() - updateCheck.at < UPDATE_EVERY_MS;
+    if (fresh) paintUpdate();
+    else checkUpdate();
   }
 
-  chrome.storage.onChanged.addListener(async (changes, area) => {
-    if (area !== 'local') return;
+  async function checkUpdate() {
+    if (checking) return;
+    checking = true;
+    paintUpdate();
+    let r;
+    try {
+      r = await chrome.runtime.requestUpdateCheck();
+    } catch (e) {
+      r = { status: 'error' };
+    }
+    checking = false;
+    // 結果は storage に置き、6時間以内に開き直したときは問い合わせない（短時間に何度も呼ぶと throttled になる）
+    await chrome.storage.local.set({
+      updateCheck: { at: Date.now(), ver: VERSION, status: r.status, latest: r.version || null },
+    });
+    paintUpdate();
+  }
+
+  async function paintUpdate() {
+    const { updateCheck: c, updatePending } = await chrome.storage.local.get(['updateCheck', 'updatePending']);
+    const newer = (v) => v && compareVersion(v, VERSION) > 0;
+    const state = $('updateState');
+    let text;
+    let cls = '';
+    let ready = false;
+
+    if (newer(updatePending)) {
+      // onUpdateAvailable を受けた（ダウンロード済み）ので、再起動すれば当たる
+      text = `v${updatePending} があります`;
+      cls = 'new';
+      ready = true;
+    } else if (checking) {
+      text = '確認しています…';
+    } else if (c?.ver !== VERSION) {
+      text = '';
+    } else if (c.status === 'update_available' && newer(c.latest)) {
+      text = `v${c.latest} をダウンロードしています…`;
+      cls = 'new';
+    } else if (c.status === 'no_update') {
+      text = `最新です（最終確認 ${stamp(c.at)}）`;
+      cls = 'ok';
+    } else if (c.status === 'throttled') {
+      text = '確認が続いたため Chrome に断られました。しばらくしてから試してください';
+      cls = 'warn';
+    } else {
+      text = '確認できませんでした';
+      cls = 'warn';
+    }
+
+    state.textContent = text;
+    state.className = 'update-state ' + cls;
+    $('checkUpdate').disabled = checking;
+    $('checkUpdate').hidden = ready;
+    $('applyUpdate').hidden = !ready;
+    $('updateHint').textContent = ready
+      ? '再起動すると、開いているページの小窓はページを再読み込みするまで止まる。まだ保存していない直近数秒の履歴は失われる'
+      : 'Chrome ウェブストアに新しい版があるかを確認する。設定画面を開いたときにも自動で確認する（6時間に1回まで）';
+  }
+
+  function applyUpdate() {
+    const msg =
+      '拡張を更新して再起動します。\n\n' +
+      '開いているページの小窓は、ページを再読み込みするまで止まります。' +
+      'まだ保存していない直近数秒の履歴は失われます。\n\nよろしいですか？';
+    if (!confirm(msg)) return;
+    // 再起動で設定画面も閉じる。保留中の更新はこの再起動で当たる
+    chrome.runtime.reload();
+  }
+
+  function stamp(ms) {
+    const d = new Date(ms);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  // ------------------------------------------------------------ 保存済みの履歴
+
+  const X = SA.export;
+  const { localStamp } = SA.exportFmt;
+  let sessions = [];
+
+  async function paintSessions() {
+    sessions = await X.listSessions();
+    $('pickAll').checked = false;
+    const tbody = document.querySelector('#sessions tbody');
+    if (!sessions.length) {
+      tbody.innerHTML = '<tr><td colspan="7" class="desc">まだありません</td></tr>';
+      return;
+    }
+    tbody.innerHTML = sessions
+      .map((s, i) => {
+        const def = SA.registry.get(s.protocol);
+        // 書き出せるのは列定義を持つプロトコルだけ（移植前のプロトコルや未知の記録は削除だけできる）
+        const can = def?.exportCols ? '' : 'disabled';
+        return `
+      <tr>
+        <td><input type="checkbox" data-pick="${i}"></td>
+        <td>${escapeHtml(def?.label || s.protocol || '?')}</td>
+        <td title="${escapeHtml(localStamp(s.start).slice(0, 19))}">${escapeHtml(localStamp(s.start).slice(5, 19))}</td>
+        <td title="${escapeHtml(localStamp(s.end).slice(0, 19))}">${escapeHtml(localStamp(s.end).slice(5, 19))}</td>
+        <td class="name">${escapeHtml(s.host)}</td>
+        <td>${Number(s.rows) || 0}</td>
+        <td class="ops">
+          <button data-sess="${i}" data-op="csv" ${can}>CSV</button>
+          <button data-sess="${i}" data-op="json" ${can}>JSON</button>
+          <button data-sess="${i}" data-op="del" class="danger">削除</button>
+        </td>
+      </tr>`;
+      })
+      .join('');
+  }
+
+  async function onSession(e) {
+    const btn = e.target.closest('[data-sess]');
+    if (!btn) return;
+    const s = sessions[Number(btn.dataset.sess)];
+    if (!s) return;
+    const op = btn.dataset.op;
+    if (op === 'del') {
+      await X.removeSessions([s]);
+      await paintSessions();
+      flash('削除しました');
+      return;
+    }
+    const def = SA.registry.get(s.protocol);
+    if (!def?.exportCols) return;
+    const rows = await X.loadRows(s);
+    if (!rows.length) {
+      flash('データがありません');
+      return;
+    }
+    // AI 向けの文脈（プロンプト・しきい値と分布・列の説明）。小窓からの書き出しと同じ形
+    const context = X.buildContext(def, cfg, rows, def.exportCols, s);
+    const { text, mime } = X.build(op, rows, def.exportCols, context);
+    // 設定画面は拡張のページなので chrome.downloads を直接呼べる
+    await chrome.downloads.download({ url: X.dataUrl(text, mime), filename: X.filename(def.id, op, s.start), saveAs: false });
+    if (op === 'csv') {
+      await chrome.downloads.download({
+        url: X.dataUrl(X.promptFile(context), 'text/markdown;charset=utf-8'),
+        filename: X.filename(def.id, 'prompt', s.start),
+        saveAs: false,
+      });
+    }
+    flash(`${rows.length} 行を書き出しました`);
+  }
+
+  function picked() {
+    return [...document.querySelectorAll('#sessions tbody [data-pick]:checked')]
+      .map((el) => sessions[Number(el.dataset.pick)])
+      .filter(Boolean);
+  }
+
+  // ------------------------------------------------------------ 起動
+
+  (async () => {
+    buildProtocols();
     cfg = await SA.config.load();
-    if (changes.enabled) $('enabled').checked = cfg.enabled === true;
-    if (changes.autoStart) $('autoStart').checked = cfg.autoStart === true;
-  });
+    paint();
+    initVersion();
+
+    $('toggleEnabled').addEventListener('click', async () => {
+      await chrome.storage.local.set({ enabled: !cfg.enabled });
+    });
+
+    // アイコン・小窓の × や ⊖ / ⊕ で変わった値も追従させる
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local') return;
+      if (changes.enabled) cfg.enabled = changes.enabled.newValue === true;
+      if (changes.scale) cfg.scale = merge({ scale: changes.scale.newValue }).scale;
+      if (changes.enabled || changes.scale) paint();
+    });
+
+    document.addEventListener('change', (e) => {
+      // 履歴の選択チェックは設定ではない
+      if (e.target.matches('input:not([data-pick]), select')) save();
+    });
+
+    await paintSessions();
+    document.querySelector('#sessions').addEventListener('click', onSession);
+    $('refreshSessions').addEventListener('click', paintSessions);
+    $('pickAll').addEventListener('change', (e) => {
+      for (const el of document.querySelectorAll('#sessions tbody [data-pick]')) el.checked = e.target.checked;
+    });
+    $('deleteSelected').addEventListener('click', async () => {
+      const list = picked();
+      if (!list.length) return flash('セッションを選んでください');
+      await X.removeSessions(list);
+      await paintSessions();
+      flash(`${list.length} 件を削除しました`);
+    });
+    $('clearSessions').addEventListener('click', async () => {
+      if (!confirm('保存済みの履歴をすべて削除しますか？')) return;
+      await X.removeSessions(await X.listSessions());
+      await paintSessions();
+      flash('すべて削除しました');
+    });
+
+    $('reset').addEventListener('click', async () => {
+      await chrome.storage.local.remove(KEYS.filter((k) => k !== 'enabled'));
+      cfg = { ...defaults(), enabled: cfg.enabled };
+      paint();
+      flash('既定値に戻しました');
+    });
+  })();
 })();

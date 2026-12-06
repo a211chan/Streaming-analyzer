@@ -239,6 +239,46 @@
     ['video_intrinsic_h', (m, s) => s.vidH],
   ];
 
+  // ------------------------------------------------------------ 設定画面の表示
+
+  /** 表示項目のラベル。defaults.fields のキーと対応する（旧 options.js から移植） */
+  const FIELD_LABELS = {
+    route: 'route（接続経路）',
+    avail: 'avail（利用可能帯域）',
+    codec: 'codec（コーデック）',
+    resolution: '解像度',
+    fps: 'FPS',
+    bitrate: 'bitrate（ビットレート）',
+    target: 'target（目標ビットレート）',
+    jitter: 'jitter（ジッター）',
+    buffer: 'buffer（ジッターバッファ遅延）',
+    loss: 'loss（パケットロス）',
+    freeze: 'freeze（フリーズ回数）',
+    rtt: 'rtt（往復遅延）',
+    limit: 'limit（送信品質の制限理由）',
+    src: 'src（送信元解像度）',
+    page: 'page（タブの表示状態・画面構成・表示サイズ）',
+    limShare: 'lim（制限理由ごとの時間割合・解像度変更回数）',
+    nack: 'nack（再送要求の回数）',
+    pli: 'pli（キーフレーム要求の回数）',
+    rtx: 'rtx（再送で回復したパケット数）',
+    dropped: 'dropped（表示を捨てたフレーム数）',
+    freezeDur: 'freeze時間（フリーズの長さ）',
+    conceal: 'conceal（音声の補間率）',
+  };
+
+  /** しきい値の行定義 [キー, 表示名, 単位, 補足]。dir は defaults 側の仕様で、ここでは表示のみ */
+  const THRESHOLDS = [
+    ['jitterMs', 'jitter', 'ms', '到着間隔のばらつき。平均が低くてもバーストで乱れることがある'],
+    ['bufferMs', 'buffer', 'ms', '実効遅延。jitter に対して大きすぎるならロスや順序入れ替わりの痕跡'],
+    ['lossPct', 'loss', '%', '直近1サンプルでのパケットロス率'],
+    ['rttMs', 'rtt', 'ms', '往復遅延'],
+    ['freeze', 'freeze', '回', '直近1サンプルでのフリーズ増分（累積値ではない）。レポートでは期間中の合計回数と比べる'],
+    ['fps', 'fps', 'fps', '受信映像のフレームレート。配信側が 15fps などの場合は、それに合わせて下げるか空欄にする'],
+    ['concealPct', 'conceal', '%', '受信音声のうち、欠けて推測で埋めたサンプルの割合。音声の途切れ・ノイズの目安'],
+    ['limitPct', '品質制限', '%', '送信レポート用。期間中に CPU・帯域による品質制限がかかっていた時間の割合（小窓では使わない）'],
+  ];
+
   globalThis.SA.registry.register({
     id: 'webrtc',
     label: 'WebRTC',
@@ -305,5 +345,6 @@
     },
     sanitize: sanitizePayload,
     exportCols: EXPORT_COLS,
+    ui: Object.freeze({ fieldLabels: FIELD_LABELS, thresholds: THRESHOLDS }),
   });
 })();

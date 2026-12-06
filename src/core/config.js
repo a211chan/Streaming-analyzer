@@ -5,7 +5,6 @@
  * プロトコル固有の既定値（fields / thresholds）は各コレクターの def.js が持ち、
  * SA.config.defaults() が registry から集めて collectors.<id> に合成する。
  *
- * 表示項目・しきい値・ログウィンドウ設定の中身は #3 / #4 で移植する。
  */
 (() => {
   const SA = (globalThis.SA ||= {});
@@ -50,14 +49,29 @@
     return { ...COMMON, collectors };
   }
 
-  /** storage.local の値を既定値に重ねる（collectors は1段深くまで重ねる） */
+  /**
+   * storage.local の値を既定値に重ねる。
+   * collectors.<id> は項目単位で重ねる（fields は真偽値だけ、thresholds は warn / crit だけ。
+   * dir は仕様なので保存値で上書きさせない）。未知のキーは捨てる。
+   */
   function merge(stored) {
     const base = defaults();
-    const out = { ...base, ...stored };
-    out.collectors = { ...base.collectors };
+    const out = { ...base };
+    for (const k of Object.keys(COMMON)) if (stored?.[k] != null) out[k] = stored[k];
+
+    out.collectors = structuredClone(base.collectors);
     for (const [id, v] of Object.entries(stored?.collectors || {})) {
-      if (base.collectors[id]) out.collectors[id] = { ...base.collectors[id], ...v };
+      const c = out.collectors[id];
+      if (!c || !v || typeof v !== 'object') continue;
+      if (typeof v.enabled === 'boolean') c.enabled = v.enabled;
+      for (const [k, on] of Object.entries(v.fields || {})) if (c.fields && k in c.fields) c.fields[k] = on === true;
+      for (const [k, t] of Object.entries(v.thresholds || {})) {
+        if (!c.thresholds?.[k] || !t || typeof t !== 'object') continue;
+        if ('warn' in t) c.thresholds[k].warn = num(t.warn);
+        if ('crit' in t) c.thresholds[k].crit = num(t.crit);
+      }
     }
+
     const iv = Number(out.intervalMs);
     const sc = Number(out.scale);
     out.scale = Number.isFinite(sc) ? Math.min(SCALE.max, Math.max(SCALE.min, Math.round(sc))) : COMMON.scale;
@@ -65,10 +79,34 @@
     return out;
   }
 
-  async function load() {
-    const stored = await chrome.storage.local.get(null);
-    return merge(stored);
+  function num(v) {
+    return typeof v === 'number' && Number.isFinite(v) ? v : null;
   }
 
-  SA.config = Object.freeze({ COMMON, SCALE, MIN_INTERVAL_MS, defaults, merge, load });
+  /** 設定として storage に置くキー（「既定値に戻す」で消す対象） */
+  const KEYS = Object.freeze([...Object.keys(COMMON), 'collectors']);
+
+  /**
+   * 拡張の版（"2.10.0" など）を数値として比べる。a が新しければ正、同じなら 0。
+   * 文字列のまま比べると "2.10.0" < "2.9.0" になる。
+   */
+  function compareVersion(a, b) {
+    const pa = String(a).split('.').map(Number);
+    const pb = String(b).split('.').map(Number);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+      const d = (pa[i] || 0) - (pb[i] || 0);
+      if (d) return d;
+    }
+    return 0;
+  }
+
+  async function load() {
+    try {
+      return merge(await chrome.storage.local.get(KEYS));
+    } catch (_) {
+      return defaults();
+    }
+  }
+
+  SA.config = Object.freeze({ COMMON, KEYS, SCALE, MIN_INTERVAL_MS, defaults, merge, load, compareVersion });
 })();
