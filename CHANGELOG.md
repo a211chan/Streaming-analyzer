@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### 追加
+- LL-HLS 対応（#11）: `#EXT-X-PART` の部分セグメントを索引に入れ、余裕度をその尺で計算する。`#EXT-X-PRELOAD-HINT` で先に要求した取得は、出来上がるまでの待ち時間を除いてヘッダ到着からの時間で測る（待ち時間は `segment_wait_ms` 列）。ブロッキング再読込の `_HLS_msn` / `_HLS_part` / `_HLS_skip` を落とした URL でプレイリストを照合し、差分更新（`#EXT-X-SKIP`）は前回の一覧に重ねる。小窓は `LL-HLS` と表示し、ライブ遅延をサーバーの目標遅延（`PART-HOLD-BACK`）と並べる。列 `part_target_sec` / `target_latency_sec` / `segment_wait_ms` を追加。目標遅延が示された配信（LL-HLS など）では、バッファ長のしきい値を目標遅延の半分（警告）・4分の1（重大）までに下げて判定する（小窓とレポート）。検証用に `test/serve.py` の `/hls/ll/`（擬似ライブ）と `hls-player.html?src=ll` を追加
 - 旧拡張からの移行（#9）: README に移行手順と旧版の設定の対応表を追加。`store/LISTING.md` に旧 2 拡張のストア説明へ足す案内文を追加（旧版の最終版は出さない）
 - ストア申請の準備（#10）: プライバシーポリシー（`PRIVACY.md`）を両プロトコル向けに書き直し。提出メモ `store/LISTING.md`（詳細説明・単一用途・権限の正当化・データ使用の申告・審査用テスト手順・提出前の確認）と、ストア画像（スクリーンショット 4 枚・プロモーションタイル 2 枚、`node scripts/store-images.cjs` で再生成）を追加。アイコンを WebRTC（青・緑）と HLS（黄・橙）の 4 本の棒に変更
 - 品質レポートの共通化（#5）: 印刷用レポート（ブラウザの「PDFに保存」）を `src/report/` に統合。章の枠組み・グラフ・判定の小道具は共通部品（`report-lib.js`）、判定と章の中身はコレクター側（`collectors/webrtc/report.js` の受信・送信、`collectors/hls/report.js` の再生）。小窓・ログウィンドウの ⋯ と、設定画面の保存済みの履歴から開ける。設定画面に「品質レポート（PDF）」の節と、プロトコルごとの題名・グラフの選択を追加

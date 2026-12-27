@@ -90,6 +90,10 @@
         // HTTP エラーは累積で届く。しきい値と AI 向けの要約は増分で見る（書き出しの列には出さない）
         errorDelta: net.errors != null && prev?.errors != null ? Math.max(0, net.errors - prev.errors) : null,
         segSeq: net.segSeq ?? null,
+        // LL-HLS（#11）
+        partTarget: net.partTarget ?? null,
+        targetLatency: net.targetLatency ?? null,
+        segWaitMs: net.segWaitMs ?? null,
       };
       h.samples.push(sample);
       // 直近60秒の回数。1サンプルの増分だと crit（2回）にほぼ届かないので窓で数える（#22）
@@ -137,12 +141,15 @@
       return ctx.cfg().collectors.hls;
     }
 
+    /** 目標遅延の短い配信では、バッファのしきい値を目標遅延に合わせて抑える（def.js の effectiveThresholds） */
+    let thNow = null;
     function level(metric, v) {
-      return H.level(ctx.cfg(), cfgHls().thresholds, metric, v);
+      return H.level(ctx.cfg(), thNow || cfgHls().thresholds, metric, v);
     }
 
     function renderFrame(frameId, entry) {
       const { net, player, host } = entry;
+      thNow = globalThis.SA.registry.get('hls').effectiveThresholds(cfgHls().thresholds, net.targetLatency);
       const samples = history.get(String(frameId))?.samples ?? [];
       const state = player?.state ?? (net.errors ? 'error' : 'idle');
 
@@ -156,7 +163,7 @@
       const errorLv = level('errors', latest?.errorWin);
       const crit = [bufferLv, headroomLv, droppedLv, latencyLv, stallLv, freezeLv, errorLv].filter((l) => l === 'crit').length;
 
-      const mode = net.live === true ? 'LIVE' : net.live === false ? 'VOD' : '';
+      const mode = net.live === true ? (net.partTarget != null ? 'LL-HLS' : 'LIVE') : net.live === false ? 'VOD' : '';
       const variant =
         net.variantIndex != null && net.variantCount
           ? `${net.variantIndex + 1}/${net.variantCount}` + (net.variantBps ? ` · ${bps(net.variantBps)}` : '')
@@ -181,7 +188,14 @@
         },
         { key: 'download', label: 'DL速度', value: bps(net.downloadBps), field: 'downloadBps' },
         { key: 'segment', label: 'segment', value: segLabel(net), field: 'segMs' },
-        { key: 'latency', label: 'ライブ遅延', value: sec(player?.latencySec), level: latencyLv, field: 'latencySec' },
+        // サーバーが示す目標遅延（LL-HLS は PART-HOLD-BACK）と並べ、狙いどおり詰められているかを見せる
+        {
+          key: 'latency',
+          label: 'ライブ遅延',
+          value: player?.latencySec != null && net.targetLatency != null ? `${sec(player.latencySec)} / 目標 ${sec(net.targetLatency)}` : sec(player?.latencySec),
+          level: latencyLv,
+          field: 'latencySec',
+        },
         { key: 'stall', label: 'stall', value: timesLabel(player?.stalls, player?.stallSec), level: stallLv, field: 'stalls' },
         // バッファがあるのに絵が止まった回数。stall とは別の失敗の仕方
         { key: 'freeze', label: 'フリーズ', value: timesLabel(player?.freezes, player?.freezeSec), level: freezeLv, field: 'freezes' },
@@ -267,7 +281,10 @@
 
   function segLabel(net) {
     if (net.segBytes == null || net.segMs == null) return null;
-    return `${bytes(net.segBytes)} / ${Math.round(net.segMs)} ms`;
+    // LL-HLS の部分セグメントは「part」と付け、ヒントで待った時間があれば添える（DL時間には含めていない）
+    const kind = net.segKind === 'part' ? 'part ' : '';
+    const wait = net.segWaitMs ? ` (+待ち ${Math.round(net.segWaitMs)} ms)` : '';
+    return `${kind}${bytes(net.segBytes)} / ${Math.round(net.segMs)} ms${wait}`;
   }
 
   function timesLabel(n, total) {

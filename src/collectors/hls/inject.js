@@ -80,6 +80,12 @@
   let lastSegDuration = null;
   /** 取得したセグメントの通し番号。毎秒の行に同じセグメントの値が載るので、行の重複を見分けるため */
   let segSeq = 0;
+  /*
+   * LL-HLS の #EXT-X-PRELOAD-HINT に載ったことのある URL（#11）。プレーヤーはヒントの部分セグメントを
+   * サーバーで作られる前から要求し、サーバーは出来上がるまで応答を保留する（ブロッキング）。
+   * その待ち時間はダウンロード時間ではないので、この集合に入っている取得はヘッダ到着からの時間で測る。
+   */
+  const hintUrls = new Set();
 
   // ------------------------------------------------------------ URL の分類
 
@@ -129,6 +135,24 @@
     return segIndex.get(abs) || byPath.get(stripQuery(abs)) || null;
   }
 
+  /*
+   * LL-HLS のブロッキング再読込は「index.m3u8?_HLS_msn=12&_HLS_part=3」のように毎回クエリが変わる（#11）。
+   * そのまま鍵にするとプレイリストが要求のたびに別物になり、バリアントの照合も再読込間隔も壊れるので、
+   * 配信制御用の引数（_HLS_msn / _HLS_part / _HLS_skip）を落とした URL をプレイリストの鍵にする。
+   */
+  function playlistKey(url) {
+    try {
+      const u = new URL(url, location.href);
+      if (!/[?&]_HLS_(msn|part|skip)=/.test(u.search)) return u.href;
+      // 他の引数の書き方（%エンコードなど）を変えないよう、文字列のまま取り除く
+      const q = u.search.slice(1).split('&').filter((kv) => !/^_HLS_(msn|part|skip)=/.test(kv));
+      u.search = q.length ? '?' + q.join('&') : '';
+      return u.href;
+    } catch (_) {
+      return url;
+    }
+  }
+
   function stripQuery(url) {
     const i = url.search(/[?#]/);
     return i < 0 ? url : url.slice(0, i);
@@ -162,10 +186,16 @@
 
   // ------------------------------------------------------- 記録（共通の入口）
 
-  function recordSegment(url, bytes, ms, status, t0, range, kind) {
+  function recordSegment(url, bytes, ms, status, t0, range, kind, headMs = null) {
     if (status >= 400 || status === 0) httpErrors++;
     const abs = absolute(url);
     const entry = lookup(abs, range);
+    /*
+     * ヒント（PRELOAD-HINT）で先に要求した部分セグメントは、サーバーが作り終えるまで応答を保留する。
+     * 要求からの時間には待ち時間が入り、余裕度が実態より小さく出るので、ヘッダ到着からの時間に切り替える。
+     */
+    const hinted = hintUrls.has(abs) || entry?.kind === 'hint';
+    const waitMs = hinted && headMs != null && headMs >= 0 && headMs <= ms ? headMs : 0;
     /*
      * cached は undefined（未判定）で積む。Resource Timing のエントリは本文を
      * 読み終えた直後にはまだ登録されていないことがあり、この場で引くと取り逃す。
@@ -182,9 +212,12 @@
       t: Date.now(),
       url: abs,
       // init（#EXT-X-MAP）は尺を持たない。計測に混ぜると余裕度が桁で狂う
-      kind: entry?.kind ?? (kind === 'init' ? 'init' : 'segment'),
+      // LL-HLS の部分セグメントは 'part'。ヒントの段階で引いたものも、中身は部分セグメント
+      kind: entry?.kind === 'hint' ? 'part' : entry?.kind ?? (kind === 'init' ? 'init' : 'segment'),
       bytes,
-      ms,
+      ms: ms - waitMs,
+      waitMs,
+      hinted,
       status,
       t0,
       dur: entry?.dur ?? null,
@@ -232,7 +265,7 @@
 
   function recordPlaylist(url, ms, status, text) {
     if (status >= 400 || status === 0) httpErrors++;
-    playlistFetches.push({ t: Date.now(), url: absolute(url) });
+    playlistFetches.push({ t: Date.now(), url: playlistKey(absolute(url)) });
     if (playlistFetches.length > 40) playlistFetches.shift();
     if (text) parsePlaylist(absolute(url), text);
     start();
@@ -247,7 +280,7 @@
       send('detected', null);
     }
     if (text.includes('#EXT-X-STREAM-INF')) parseMaster(url, text);
-    else parseMedia(url, text);
+    else parseMedia(url, text, playlistKey(url));
   }
 
   /** マスタープレイリスト → ビットレート階段 */
@@ -276,7 +309,7 @@
         resolution: attrs.RESOLUTION || null,
         codecs: attrs.CODECS || null,
         frameRate: num(attrs['FRAME-RATE']),
-        plUrl: absolute(new URL(uri, url).href),
+        plUrl: playlistKey(absolute(new URL(uri, url).href)),
       });
     }
 
@@ -286,8 +319,11 @@
     }
   }
 
-  /** メディアプレイリスト → セグメント一覧・尺・LIVE/VOD */
-  function parseMedia(url, text) {
+  /**
+   * メディアプレイリスト → セグメント一覧・尺・LIVE/VOD。
+   * url は相対 URI の基準（実際に取得した URL）、key は保存の鍵（配信制御の引数を落としたもの）。
+   */
+  function parseMedia(url, text, key = url) {
     const lines = text.split(/\r?\n/);
     /*
      * key → {kind, dur}。#EXTINF は直後の URI 行に係るので、その対応をそのまま
@@ -295,8 +331,18 @@
      * #EXT-X-MAP は init として登録する。拡張子（.mp4）だけで判別すると尺の無い
      * セグメントとして扱われ、余裕度がプレイリストの代表尺で割られて狂う。
      */
-    const entries = new Map();
+    /*
+     * 差分更新（_HLS_skip=YES → #EXT-X-SKIP）では古いセグメントが省かれて届く。
+     * 前回の一覧に重ねないと、まだ取得中のセグメントが索引から消えてしまう。
+     */
+    const prev = mediaPlaylists.get(key);
+    const entries = text.includes('#EXT-X-SKIP') && prev ? new Map(prev.entries) : new Map();
     let targetDuration = null;
+    /** LL-HLS（#11）。#EXT-X-PART-INF の PART-TARGET と、#EXT-X-SERVER-CONTROL の目標遅延 */
+    let partTarget = null;
+    let partHoldBack = null;
+    let holdBack = null;
+    let canBlockReload = false;
     /** 直前の #EXTINF。URI 行に係ったら消費する */
     let pending = null;
     /** 直前の #EXT-X-BYTERANGE。"長さ@開始" の開始は省略されうる */
@@ -319,6 +365,34 @@
         targetDuration = num(l.split(':')[1]);
       } else if (l.startsWith('#EXTINF')) {
         pending = num(l.slice(l.indexOf(':') + 1).split(',')[0]);
+      } else if (l.startsWith('#EXT-X-PART-INF')) {
+        partTarget = num(parseAttrs(l.slice(l.indexOf(':') + 1))['PART-TARGET']);
+      } else if (l.startsWith('#EXT-X-SERVER-CONTROL')) {
+        const a = parseAttrs(l.slice(l.indexOf(':') + 1));
+        partHoldBack = num(a['PART-HOLD-BACK']);
+        holdBack = num(a['HOLD-BACK']);
+        canBlockReload = a['CAN-BLOCK-RELOAD'] === 'YES';
+      } else if (l.startsWith('#EXT-X-PART:')) {
+        // 部分セグメント。尺は親セグメントの #EXTINF ではなく、自身の DURATION を使う
+        const a = parseAttrs(l.slice(l.indexOf(':') + 1));
+        if (a.URI) {
+          try {
+            const abs = new URL(a.URI, url).href;
+            const br = a.BYTERANGE ? byteRange(a.BYTERANGE) : null;
+            entries.set(keyOf(abs, br?.len, br?.off), { kind: 'part', dur: num(a.DURATION) });
+          } catch (_) {}
+        }
+      } else if (l.startsWith('#EXT-X-PRELOAD-HINT')) {
+        // まだ出来ていない次の部分セグメント。投機的な取得なので、記録時に待ち時間を除く
+        const a = parseAttrs(l.slice(l.indexOf(':') + 1));
+        if (a.URI && a.TYPE === 'PART') {
+          try {
+            const abs = new URL(a.URI, url).href;
+            hintUrls.add(abs);
+            if (hintUrls.size > 200) hintUrls.delete(hintUrls.values().next().value);
+            if (!entries.has(abs)) entries.set(abs, { kind: 'hint', dur: partTarget });
+          } catch (_) {}
+        }
       } else if (l.startsWith('#EXT-X-BYTERANGE')) {
         pendingRange = byteRange(l.slice(l.indexOf(':') + 1));
       } else if (l.startsWith('#EXT-X-MAP')) {
@@ -342,8 +416,14 @@
       }
     }
 
-    mediaPlaylists.set(url, {
+    // 差分更新を重ねたときは、古いものから捨てて大きさを保つ
+    while (entries.size > MAX_INDEX) entries.delete(entries.keys().next().value);
+    mediaPlaylists.set(key, {
       targetDuration,
+      partTarget,
+      partHoldBack,
+      holdBack,
+      canBlockReload,
       // #EXT-X-ENDLIST があれば VOD、無ければ LIVE
       isLive: !text.includes('#EXT-X-ENDLIST'),
       entries,
@@ -429,7 +509,7 @@
         return nativeFetch.apply(this, arguments).then((res) => {
           try {
             const k = classifyByType(res.headers.get('content-type'));
-            if (k) measureBody(res.clone(), k, url, t0, res.status, range);
+            if (k) measureBody(res.clone(), k, url, t0, res.status, range, performance.now() - t0);
           } catch (_) {}
           return res;
         });
@@ -439,7 +519,7 @@
         (res) => {
           // fetch の Promise はヘッダ到着で解決する。本文を読み切った時刻まで
           // 測らないと「ダウンロード時間」にならないので、clone を消化して計る。
-          measureBody(res.clone(), kind, url, t0, res.status, range);
+          measureBody(res.clone(), kind, url, t0, res.status, range, performance.now() - t0);
           return res;
         },
         (err) => {
@@ -451,7 +531,8 @@
     };
   }
 
-  async function measureBody(res, kind, url, t0, status, range) {
+  /** headMs は要求からヘッダ到着までの時間（LL-HLS のヒントの待ち時間を除くため） */
+  async function measureBody(res, kind, url, t0, status, range, headMs) {
     try {
       if (kind === 'playlist') {
         const text = await res.text();
@@ -471,7 +552,7 @@
       } else {
         bytes = (await res.arrayBuffer()).byteLength;
       }
-      recordSegment(url, bytes, performance.now() - t0, status, t0, range, kind);
+      recordSegment(url, bytes, performance.now() - t0, status, t0, range, kind, headMs);
     } catch (_) {
       /* 測定に失敗してもページの再生には影響させない */
     }
@@ -522,6 +603,14 @@
   };
 
   function watchXhr(xhr, kind, url, range, t0) {
+    // ヘッダ到着の時刻（LL-HLS のヒントの待ち時間を除くため）。Content-Type で判定した経路ではすでに届いている
+    let headMs = xhr.readyState >= 2 ? performance.now() - t0 : null;
+    const onHead = () => {
+      if (xhr.readyState < 2 || headMs != null) return;
+      headMs = performance.now() - t0;
+      xhr.removeEventListener('readystatechange', onHead);
+    };
+    if (headMs == null) xhr.addEventListener('readystatechange', onHead);
     // loadend は本文を受け切ってから発火するので、そのままDL時間になる
     xhr.addEventListener('loadend', (e) => {
       const ms = performance.now() - t0;
@@ -532,7 +621,7 @@
         } catch (_) {}
         recordPlaylist(url, ms, xhr.status, text);
       } else {
-        recordSegment(url, e.loaded || byteLengthOf(xhr), ms, xhr.status, t0, range, kind);
+        recordSegment(url, e.loaded || byteLengthOf(xhr), ms, xhr.status, t0, range, kind, headMs);
       }
     });
   }
@@ -739,8 +828,17 @@
       codecs: v?.codecs ?? null,
       switches: variantSwitches,
       downloadBps,
-      /** 直近の取得の種別（segment / init）。書き出しで init を見分けるため */
+      /** 直近の取得の種別（segment / part / init）。書き出しで init を見分けるため */
       segKind: newest ? newest.kind : null,
+      /*
+       * LL-HLS（#11）。部分セグメントの目標尺と、サーバーが示す目標遅延（PART-HOLD-BACK。
+       * LL でなければ HOLD-BACK）。ライブ遅延をこの値と比べれば、プレーヤーが狙いどおりに詰められているか分かる
+       */
+      partTarget: pl?.partTarget ?? null,
+      targetLatency: pl ? (pl.partTarget != null ? pl.partHoldBack : pl.holdBack) ?? null : null,
+      blockingReload: pl ? pl.canBlockReload : null,
+      /** segMs から除いた、ヒントの部分セグメントが出来上がるのを待った時間 */
+      segWaitMs: last?.hinted ? last.waitMs : null,
       segBytes: last?.bytes ?? null,
       segMs: last?.ms ?? null,
       /** segBytes / segMs / headroom の元になったセグメントの通し番号（同じ値の行を見分ける） */

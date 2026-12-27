@@ -28,10 +28,10 @@
     buffer_sec: '再生位置より先にバッファされている秒数。痩せると stall する',
     headroom: '余裕度 = セグメント尺 ÷ ダウンロード時間。1.0 未満はダウンロードが再生に追いつかない',
     download_bps: '直近5セグメントの実測スループット(bps)。キャッシュと再取得は除外',
-    segment_kind: '直近の取得の種別（segment / init）。init は #EXT-X-MAP で尺を持たない',
+    segment_kind: '直近の取得の種別（segment / part / init）。part は LL-HLS の部分セグメント（尺は #EXT-X-PART の DURATION）、init は #EXT-X-MAP で尺を持たない',
     segment_bytes: '直近に計測したセグメントのバイト数',
     segment_download_ms: '直近に計測したセグメントのダウンロード時間(ms)',
-    segment_duration_sec: '余裕度の計算に使ったセグメント尺(秒)。#EXTINF 由来',
+    segment_duration_sec: '余裕度の計算に使った尺(秒)。セグメントは #EXTINF、部分セグメントは #EXT-X-PART の DURATION',
     target_duration_sec: 'プレイリストの #EXT-X-TARGETDURATION(秒)',
     live_latency_sec: 'ライブ端（seekable の終端）からの遅れ(秒)。LIVE のときだけ',
     stall_count: 'stall（リバッファ）の累積回数',
@@ -44,6 +44,9 @@
     segment_repeat: '直近の取得が2回目以降の同じURLか（VOD の巡回監視など）',
     playlist_reload_sec: 'メディアプレイリストの再読込間隔(秒)。LIVE のときだけ意味がある',
     http_errors: 'プレイリスト・セグメント取得の HTTP エラー累積件数',
+    part_target_sec: 'LL-HLS の部分セグメントの目標尺（#EXT-X-PART-INF の PART-TARGET、秒）。空なら LL-HLS ではない',
+    target_latency_sec: 'サーバーが示す目標遅延(秒)。LL-HLS は PART-HOLD-BACK、それ以外は HOLD-BACK。live_latency_sec と比べる',
+    segment_wait_ms: 'PRELOAD-HINT で先に要求した部分セグメントが出来上がるのを待った時間(ms)。segment_download_ms には含めていない',
     segment_seq: 'segment_bytes・segment_download_ms・headroom の元になったセグメントの通し番号。次のセグメントを取るまで同じ値の行が続くので、セグメント単位で見るときはこの列で重複を除く',
   };
 
@@ -72,6 +75,7 @@
     'from_cache = true または segment_repeat = true の行は回線の実力を表さないので、download_bps・headroom の評価から外す',
     'segment_bytes・segment_download_ms・headroom は次のセグメントを取るまで同じ値が続く。セグメント単位で数えるときは segment_seq で重複を除く',
     'LIVE では live_latency_sec と playlist_reload_sec、target_duration_sec の関係からセグメント尺と遅延のトレードオフを検討する',
+    'part_target_sec がある（LL-HLS）なら、live_latency_sec が target_latency_sec からどれだけ離れているかと、離れ始めた時刻の stall・headroom を見る。バッファは目標遅延より長くなりえないので、buffer_sec の短さだけで不良とはしない。部分セグメントは小さいので download_bps は回線の実力より低く出やすい',
   ];
 
   globalThis.SA.registry.extend('hls', { ai: Object.freeze({ glossary, metrics, focus }) });
