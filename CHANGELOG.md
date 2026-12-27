@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### 追加
+- HLS の重畳データのチェック: セグメント（MPEG-TS / fMP4 の emsg / 音声のみ）とプレイリスト（`#EXT-X-DATERANGE`・`#EXT-X-CUE-OUT` / `IN`）から SCTE-35 と ID3 を読み、件数・OUT / IN・直近の信号・CRC の異常を小窓・書き出し・レポートに出す。KLV・DVB字幕・文字放送は有無だけを表示。解析は `src/collectors/hls/data.js`、検証用の配信は `test/make-data-stream.py`。ID3 の値は記録しない
 - LL-HLS 対応（#11）: `#EXT-X-PART` の部分セグメントを索引に入れ、余裕度をその尺で計算する。`#EXT-X-PRELOAD-HINT` で先に要求した取得は、出来上がるまでの待ち時間を除いてヘッダ到着からの時間で測る（待ち時間は `segment_wait_ms` 列）。ブロッキング再読込の `_HLS_msn` / `_HLS_part` / `_HLS_skip` を落とした URL でプレイリストを照合し、差分更新（`#EXT-X-SKIP`）は前回の一覧に重ねる。小窓は `LL-HLS` と表示し、ライブ遅延をサーバーの目標遅延（`PART-HOLD-BACK`）と並べる。列 `part_target_sec` / `target_latency_sec` / `segment_wait_ms` を追加。目標遅延が示された配信（LL-HLS など）では、バッファ長のしきい値を目標遅延の半分（警告）・4分の1（重大）までに下げて判定する（小窓とレポート）。検証用に `test/serve.py` の `/hls/ll/`（擬似ライブ）と `hls-player.html?src=ll` を追加
 - 旧拡張からの移行（#9）: README に移行手順と旧版の設定の対応表を追加。`store/LISTING.md` に旧 2 拡張のストア説明へ足す案内文を追加（旧版の最終版は出さない）
 - ストア申請の準備（#10）: プライバシーポリシー（`PRIVACY.md`）を両プロトコル向けに書き直し。提出メモ `store/LISTING.md`（詳細説明・単一用途・権限の正当化・データ使用の申告・審査用テスト手順・提出前の確認）と、ストア画像（スクリーンショット 4 枚・プロモーションタイル 2 枚、`node scripts/store-images.cjs` で再生成）を追加。アイコンを WebRTC（青・緑）と HLS（黄・橙）の 4 本の棒に変更

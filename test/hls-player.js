@@ -13,6 +13,7 @@
    *   byterange 1ファイルを #EXT-X-BYTERANGE で分割
    *   fmp4      fMP4（#EXT-X-MAP の init を持つ）。make-stream.sh が作る
    *   ll        LL-HLS のライブ（#EXT-X-PART・PRELOAD-HINT・ブロッキング再読込）。serve.py が組み立てる
+   *   data-ts / data-fmp4  重畳データ（SCTE-35 / ID3 / KLV）入り。make-data-stream.py が作る
    */
   const MODE = new URLSearchParams(location.search).get('src');
   const SRC =
@@ -22,7 +23,9 @@
         ? 'stream-fmp4/index.m3u8'
         : MODE === 'll'
           ? '/hls/ll/master'
-          : 'stream/master.m3u8';
+          : MODE === 'data-ts' || MODE === 'data-fmp4'
+            ? `stream-data/${MODE.slice(5)}/index.m3u8`
+            : 'stream/master.m3u8';
 
   const log = (m) => {
     const t = new Date().toTimeString().slice(0, 8);

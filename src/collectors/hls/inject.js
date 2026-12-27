@@ -34,6 +34,10 @@
   // 読めないので、ISOLATED world の bridge.js が postMessage で送り込んでくる。
   let intervalMs = 1000;
 
+  // 重畳データの解析（data.js）。受け取ったらページから見えないように消す
+  const DATA = window.__SA_HLS_DATA__;
+  delete window.__SA_HLS_DATA__;
+
   // 二重注入ガード（拡張の再読み込み時など）
   if (window.__SA_HLS__) return;
   window.__SA_HLS__ = true;
@@ -86,6 +90,109 @@
    * その待ち時間はダウンロード時間ではないので、この集合に入っている取得はヘッダ到着からの時間で測る。
    */
   const hintUrls = new Set();
+
+  /*
+   * 重畳データ（SCTE-35 / ID3 など）の累計。
+   * 同じ信号は、ビットレートの違うバリアント・送り直し・プレイリストの再読込で何度も現れるので、
+   * 指紋（events[].key）で重複を除いて数える。
+   */
+  const data = {
+    /** 中身を読めたセグメント数 / 読めなかったセグメント数（暗号化など） */
+    checked: 0,
+    unreadable: 0,
+    kinds: new Set(),
+    scte: { seg: newScte(), pl: newScte() },
+    scteLast: null,
+    id3: 0,
+    id3Last: null,
+    /** CRC の不一致・途中で切れたデータの数 */
+    errors: 0,
+  };
+  const seenData = new Set();
+  const MAX_SEEN_DATA = 5000;
+  /** 読み取りの対象にするセグメントの上限。これより大きいものは中身を見ない */
+  const MAX_DATA_BYTES = 32 * 1024 * 1024;
+
+  function newScte() {
+    return { count: 0, out: 0, in: 0 };
+  }
+
+  /** 初めて見る指紋なら true */
+  function firstSeen(key) {
+    if (seenData.has(key)) return false;
+    seenData.add(key);
+    if (seenData.size > MAX_SEEN_DATA) seenData.delete(seenData.values().next().value);
+    return true;
+  }
+
+  /** セグメントの中身から重畳データを数える。プレーヤーがバッファを手放す前に同期で読み切る */
+  function inspectSegment(bytes) {
+    try {
+      const r = DATA?.parseSegment(bytes);
+      if (!r) {
+        data.unreadable++;
+        return;
+      }
+      data.checked++;
+      for (const k of r.kinds) data.kinds.add(k);
+      for (const e of r.errors) if (firstSeen('err|' + e.key)) data.errors++;
+      for (const e of r.events) {
+        if (!firstSeen('seg|' + e.key)) continue;
+        if (e.kind === 'id3') {
+          data.id3++;
+          data.id3Last = e.label;
+        } else countScte(data.scte.seg, e.dirs, e.label);
+      }
+    } catch (_) {
+      /* 解析に失敗してもページの再生には影響させない */
+    }
+  }
+
+  function countScte(to, dirs, label) {
+    to.count++;
+    for (const d of dirs) to[d]++;
+    data.scteLast = label;
+  }
+
+  /** プレイリストの #EXT-X-DATERANGE。SCTE35-OUT / IN / CMD を信号として数える */
+  function inspectDateRange(attrs) {
+    data.kinds.add('daterange');
+    for (const [name, dir] of [['SCTE35-OUT', 'out'], ['SCTE35-IN', 'in'], ['SCTE35-CMD', null]]) {
+      if (!attrs[name]) continue;
+      data.kinds.add('scte35');
+      const c = readCue(attrs[name]);
+      if (!firstSeen(`pl|${attrs.ID}|${name}`)) continue;
+      const dirs = dir ? [dir] : c?.dirs ?? [];
+      countScte(data.scte.pl, dirs, c?.label ?? `${dir ? dir.toUpperCase() : 'CMD'}（DATERANGE）`);
+    }
+  }
+
+  /** プレイリストに文字で載った splice_info_section を検査する。壊れていれば数えて null */
+  function readCue(text) {
+    const bytes = DATA?.decodeCue(text);
+    const c = bytes ? DATA.parseScte35(bytes) : null;
+    if (c?.ok) return c;
+    if (firstSeen('err|pl|' + text)) data.errors++;
+    return null;
+  }
+
+  /** 集計して小窓へ送る形 */
+  function dataRow() {
+    return {
+      checked: data.checked,
+      unreadable: data.unreadable,
+      kinds: [...data.kinds],
+      scteSeg: data.scte.seg.count,
+      sctePl: data.scte.pl.count,
+      // OUT / IN は、セグメントから取れていればそちらを、無ければプレイリストの数を使う
+      scteOut: (data.scte.seg.count ? data.scte.seg : data.scte.pl).out,
+      scteIn: (data.scte.seg.count ? data.scte.seg : data.scte.pl).in,
+      scteLast: data.scteLast,
+      id3: data.id3,
+      id3Last: data.id3Last,
+      errors: data.errors,
+    };
+  }
 
   // ------------------------------------------------------------ URL の分類
 
@@ -349,6 +456,11 @@
     let pendingRange = null;
     /** 開始が省略されたときに使う、URLごとの直前の終端 */
     const nextOffset = new Map();
+    /*
+     * いま読んでいるセグメントの番号。#EXT-X-CUE-OUT / IN には識別子が無いので、
+     * どのセグメントの前に付いたかで重複（再読込・別のバリアント）を見分ける
+     */
+    let msn = 0;
     /** 消費した最後の尺。プレイリスト単位の代表値・フォールバックとして残す */
     let lastDur = null;
 
@@ -363,6 +475,24 @@
       const l = raw.trim();
       if (l.startsWith('#EXT-X-TARGETDURATION')) {
         targetDuration = num(l.split(':')[1]);
+      } else if (l.startsWith('#EXT-X-MEDIA-SEQUENCE')) {
+        msn = num(l.split(':')[1]) ?? 0;
+      } else if (l.startsWith('#EXT-X-SKIP')) {
+        msn += num(parseAttrs(l.slice(l.indexOf(':') + 1))['SKIPPED-SEGMENTS']) ?? 0;
+      } else if (l.startsWith('#EXT-X-DATERANGE')) {
+        inspectDateRange(parseAttrs(l.slice(l.indexOf(':') + 1)));
+      } else if (/^#EXT-X-CUE-(OUT|IN)(:|$)/.test(l)) {
+        // 標準外だが広く使われるタグ。継続を示す CUE-OUT-CONT は数えない
+        const dir = l.startsWith('#EXT-X-CUE-OUT') ? 'out' : 'in';
+        data.kinds.add('scte35');
+        const dur = /^#EXT-X-CUE-OUT:(?:DURATION=)?([\d.]+)/.exec(l)?.[1];
+        if (firstSeen(`pl|cue|${dir}|${msn}`)) {
+          countScte(data.scte.pl, [dir], `${dir.toUpperCase()}（CUE-${dir.toUpperCase()}）${dur ? ` ${Number(dur).toFixed(1)}s` : ''}`);
+        }
+      } else if (l.startsWith('#EXT-OATCLS-SCTE35:')) {
+        // CUE-OUT に添えられる本体。数は CUE-OUT 側で数えるので、ここでは壊れていないかだけを見る
+        data.kinds.add('scte35');
+        readCue(l.slice(l.indexOf(':') + 1));
       } else if (l.startsWith('#EXTINF')) {
         pending = num(l.slice(l.indexOf(':') + 1).split(',')[0]);
       } else if (l.startsWith('#EXT-X-PART-INF')) {
@@ -409,6 +539,7 @@
           const abs = new URL(l, url).href;
           entries.set(keyOf(abs, pendingRange?.len, pendingRange?.off), { kind: 'segment', dur: pending });
         } catch (_) {}
+        msn++;
         if (pending != null) lastDur = pending;
         // #EXTINF を伴わない URI 行が続いても直前の尺を使い回さない
         pending = null;
@@ -539,23 +670,46 @@
         recordPlaylist(url, performance.now() - t0, status, text);
         return;
       }
-      // セグメントは中身が要らない。読み捨てながらバイト数だけ数えるので、
-      // 巨大なセグメントでもメモリを抱え込まない。
+      // バイト数を数えながら、重畳データを読むあいだだけ中身を持つ。
+      // 巨大なセグメントは途中で諦め、メモリを抱え込まない。
       let bytes = 0;
+      // HLS と分かる前（mp4 を直接再生するページなど）は中身を持たない
+      const inspect = detected && kind !== 'init' && status < 400;
+      let chunks = inspect ? [] : null;
       if (res.body) {
         const reader = res.body.getReader();
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
           bytes += value.byteLength;
+          if (bytes > MAX_DATA_BYTES) chunks = null;
+          chunks?.push(value);
         }
       } else {
-        bytes = (await res.arrayBuffer()).byteLength;
+        const buf = await res.arrayBuffer();
+        bytes = buf.byteLength;
+        if (bytes <= MAX_DATA_BYTES) chunks?.push(new Uint8Array(buf));
+        else chunks = null;
+      }
+      if (inspect && bytes) {
+        if (chunks) inspectSegment(joinChunks(chunks, bytes));
+        else data.unreadable++;
       }
       recordSegment(url, bytes, performance.now() - t0, status, t0, range, kind, headMs);
     } catch (_) {
       /* 測定に失敗してもページの再生には影響させない */
     }
+  }
+
+  function joinChunks(chunks, bytes) {
+    if (chunks.length === 1) return chunks[0];
+    const out = new Uint8Array(bytes);
+    let at = 0;
+    for (const c of chunks) {
+      out.set(c, at);
+      at += c.byteLength;
+    }
+    return out;
   }
 
   // --------------------------------------------------------------- XHR 差替
@@ -568,6 +722,15 @@
   XMLHttpRequest.prototype.open = function (method, url) {
     this.__saHlsUrl = url;
     this.__saHlsRange = null;
+    this.__saHlsInspect = false;
+    /*
+     * 受信完了の通知を、ページのハンドラーより先に受けるため open の時点で登録する。
+     * hls.js は受け取った ArrayBuffer を Worker へ移譲（transfer）するので、loadend まで待つと空になっている。
+     */
+    if (!this.__saHlsHooked) {
+      this.__saHlsHooked = true;
+      this.addEventListener('readystatechange', inspectXhr);
+    }
     return xhrOpen.apply(this, arguments);
   };
 
@@ -602,7 +765,20 @@
     return xhrSend.apply(this, arguments);
   };
 
+  function inspectXhr() {
+    if (this.readyState !== 4 || !this.__saHlsInspect) return;
+    this.__saHlsInspect = false;
+    if (!detected) return;
+    try {
+      if (this.status < 200 || this.status >= 400 || this.responseType !== 'arraybuffer') return;
+      const buf = this.response;
+      if (buf?.byteLength > 0 && buf.byteLength <= MAX_DATA_BYTES) inspectSegment(new Uint8Array(buf));
+      else data.unreadable++;
+    } catch (_) {}
+  }
+
   function watchXhr(xhr, kind, url, range, t0) {
+    if (kind === 'segment' || kind === 'part' || kind === 'hint') xhr.__saHlsInspect = true;
     // ヘッダ到着の時刻（LL-HLS のヒントの待ち時間を除くため）。Content-Type で判定した経路ではすでに届いている
     let headMs = xhr.readyState >= 2 ? performance.now() - t0 : null;
     const onHead = () => {
@@ -858,6 +1034,7 @@
       repeat,
       plReloadSec,
       errors: httpErrors,
+      data: dataRow(),
     };
   }
 

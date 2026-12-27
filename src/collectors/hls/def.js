@@ -60,6 +60,36 @@
       headroom: num(n.headroom),
       plReloadSec: num(n.plReloadSec),
       errors: num(n.errors),
+      data: dataRow(n.data),
+    };
+  }
+
+  /** 重畳データの種類。ここに無い値は捨てる */
+  const DATA_KINDS = Object.freeze({
+    scte35: 'SCTE-35',
+    id3: 'ID3',
+    klv: 'KLV',
+    dvbsub: 'DVB字幕',
+    teletext: '文字放送',
+    emsg: 'emsg',
+    daterange: 'DATERANGE',
+    other: 'その他',
+  });
+
+  function dataRow(d) {
+    if (!d || typeof d !== 'object') return null;
+    return {
+      checked: num(d.checked),
+      unreadable: num(d.unreadable),
+      kinds: Array.isArray(d.kinds) ? Object.keys(DATA_KINDS).filter((k) => d.kinds.includes(k)) : [],
+      scteSeg: num(d.scteSeg),
+      sctePl: num(d.sctePl),
+      scteOut: num(d.scteOut),
+      scteIn: num(d.scteIn),
+      scteLast: str(d.scteLast, 96),
+      id3: num(d.id3),
+      id3Last: str(d.id3Last, 96),
+      errors: num(d.errors),
     };
   }
 
@@ -143,6 +173,18 @@
     ['part_target_sec', (m, s) => s.partTarget],
     ['target_latency_sec', (m, s) => s.targetLatency],
     ['segment_wait_ms', (m, s) => round(s.segWaitMs, 0)],
+    // 重畳データ。どれも計測開始からの累計（同じ信号は1回だけ数える）
+    ['data_kinds', (m, s) => s.dataKinds],
+    ['data_segments_checked', (m, s) => s.dataChecked],
+    ['data_segments_unreadable', (m, s) => s.dataUnreadable],
+    ['scte35_segment_count', (m, s) => s.scteSeg],
+    ['scte35_playlist_count', (m, s) => s.sctePl],
+    ['scte35_out_count', (m, s) => s.scteOut],
+    ['scte35_in_count', (m, s) => s.scteIn],
+    ['scte35_last', (m, s) => s.scteLast],
+    ['id3_count', (m, s) => s.id3],
+    ['id3_last', (m, s) => s.id3Last],
+    ['data_errors', (m, s) => s.dataErrors],
   ];
 
   // ------------------------------------------------------------ 設定画面の表示
@@ -163,6 +205,10 @@
     switches: 'バリアント切替回数',
     errors: 'HTTPエラー件数',
     reload: 'プレイリスト再読込間隔',
+    data: '重畳データの種類（SCTE-35・ID3・KLV など）',
+    scte35: 'SCTE-35（広告の切替信号の数）',
+    id3: 'ID3（時刻付きメタデータの数）',
+    dataErrors: '重畳データの異常件数',
   };
 
   /** しきい値の行定義 [キー, 表示名, 単位, 補足]。dir は defaults 側の仕様で、ここでは表示のみ */
@@ -174,6 +220,7 @@
     ['stall', 'stall', '回', '直近60秒の stall 回数（累積値ではない）'],
     ['freeze', 'フリーズ', '回', 'バッファは足りているのにデコードが進まなかった直近60秒の回数。タブが非表示のときは数えない'],
     ['errors', 'HTTPエラー', '件', '直近60秒の HTTP エラー件数（累積値ではない）'],
+    ['dataErrors', 'データ異常', '件', 'SCTE-35 の CRC 不一致や、途中で切れた SCTE-35 / ID3 の直近60秒の件数'],
   ];
 
   /*
@@ -197,6 +244,7 @@
   globalThis.SA.registry.register({
     id: 'hls',
     effectiveThresholds,
+    dataKinds: DATA_KINDS,
     label: 'HLS',
     defaults: {
       /** 表示項目。false にすると小窓から消える */
@@ -216,6 +264,10 @@
         switches: true,
         errors: true,
         reload: true,
+        data: true,
+        scte35: true,
+        id3: true,
+        dataErrors: true,
       },
       /*
        * しきい値。HLS には「低いほど悪い」指標がある（バッファ長・余裕度）。
@@ -233,6 +285,7 @@
         stall: { dir: 'above', warn: 1, crit: 2 },
         freeze: { dir: 'above', warn: 1, crit: 2 },
         errors: { dir: 'above', warn: 1, crit: 3 },
+        dataErrors: { dir: 'above', warn: 1, crit: 3 },
       },
       /** 品質レポートの題名と時系列グラフ（collectors/hls/report.js） */
       report: {

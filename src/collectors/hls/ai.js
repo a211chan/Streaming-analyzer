@@ -50,6 +50,20 @@
     segment_seq: 'segment_bytes・segment_download_ms・headroom の元になったセグメントの通し番号。次のセグメントを取るまで同じ値の行が続くので、セグメント単位で見るときはこの列で重複を除く',
   };
 
+  Object.assign(glossary, {
+    data_kinds: '見つかった重畳データの種類（空白区切り）。scte35 = 広告の切替信号、id3 = 時刻付きメタデータ、klv = KLV、dvbsub / teletext = 字幕、emsg = その他の fMP4 イベント、daterange = プレイリストの #EXT-X-DATERANGE',
+    data_segments_checked: '重畳データの有無を調べられたセグメントの累計',
+    data_segments_unreadable: '形式が読めず調べられなかったセグメントの累計（暗号化など）',
+    scte35_segment_count: 'セグメント内（TS / emsg）で見つかった SCTE-35 の累計。同じ内容の送り直しは1回と数え、splice_null は数えない',
+    scte35_playlist_count: 'プレイリスト（SCTE35 付きの DATERANGE、CUE-OUT / CUE-IN）で見つかった信号の累計',
+    scte35_out_count: '広告枠に入る信号（OUT）の累計',
+    scte35_in_count: '広告枠から戻る信号（IN）の累計',
+    scte35_last: '直近に見つかった SCTE-35 の要約（向き・種類・イベントID・長さ）',
+    id3_count: 'ID3 タグの累計（HLS の時刻合わせ用のものは除く）',
+    id3_last: '直近の ID3 のフレームの種類と識別名。値は記録していない',
+    data_errors: 'SCTE-35 の CRC 不一致や、途中で切れた SCTE-35 / ID3 の累計',
+  });
+
   const metrics = [
     { threshold: 'bufferSec', field: 'bufferSec', label: 'バッファ長', unit: '秒', filter: (m, s) => s.state === 'playing' || s.state === 'stalled' },
     // セグメント単位で数える（同じセグメントの値が毎秒の行に繰り返し載るため）。一時停止中の行も外す（#22）
@@ -66,6 +80,7 @@
     { threshold: 'stall', field: 'stallWin', label: 'stall（直近60秒の回数）', unit: '回' },
     { threshold: 'freeze', field: 'freezeWin', label: 'フリーズ（直近60秒の回数）', unit: '回', filter: (m, s) => s.visible !== false },
     { threshold: 'errors', field: 'errorWin', label: 'HTTPエラー（直近60秒の件数）', unit: '件' },
+    { threshold: 'dataErrors', field: 'dataErrorWin', label: 'データ異常（直近60秒の件数）', unit: '件' },
   ];
 
   const focus = [
@@ -76,6 +91,8 @@
     'segment_bytes・segment_download_ms・headroom は次のセグメントを取るまで同じ値が続く。セグメント単位で数えるときは segment_seq で重複を除く',
     'LIVE では live_latency_sec と playlist_reload_sec、target_duration_sec の関係からセグメント尺と遅延のトレードオフを検討する',
     'part_target_sec がある（LL-HLS）なら、live_latency_sec が target_latency_sec からどれだけ離れているかと、離れ始めた時刻の stall・headroom を見る。バッファは目標遅延より長くなりえないので、buffer_sec の短さだけで不良とはしない。部分セグメントは小さいので download_bps は回線の実力より低く出やすい',
+    '重畳データは「見つかった時刻」がダウンロードの時刻であり、再生の時刻ではない。scte35_segment_count と scte35_playlist_count の差は、変換の途中で信号が落ちた手がかりになるが、片方の方式しか使わない配信もあるので断定しない',
+    'scte35_out_count が scte35_in_count より多くても、長さ付きの OUT で自動復帰する運用や広告枠の途中なら正常。data_segments_checked が 0 のときは「データが無い」と結論しない',
   ];
 
   globalThis.SA.registry.extend('hls', { ai: Object.freeze({ glossary, metrics, focus }) });

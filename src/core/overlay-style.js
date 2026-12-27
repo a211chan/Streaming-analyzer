@@ -167,7 +167,7 @@ header .alarm {
 }
 .kv div { display: flex; gap: 4px; white-space: nowrap; }
 .kv .k { color: #838b96; }
-.kv .v { color: #e8eaed; margin-left: auto; }
+.kv .v { color: #e8eaed; margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
 
 /* スパークラインON: ラベル / 折れ線 / 値 の3列 */
 .kvs { padding-left: 14px; }
@@ -179,7 +179,7 @@ header .alarm {
   white-space: nowrap;
 }
 .kvs .k { color: #838b96; }
-.kvs .v { color: #e8eaed; text-align: right; }
+.kvs .v { color: #e8eaed; text-align: right; overflow: hidden; text-overflow: ellipsis; }
 .kvs .sp { height: 13px; line-height: 0; }
 
 .spark { display: block; overflow: visible; }
