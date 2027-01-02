@@ -461,6 +461,19 @@
      * どのセグメントの前に付いたかで重複（再読込・別のバリアント）を見分ける
      */
     let msn = 0;
+    /*
+     * 同じ切替を #EXT-X-DATERANGE と #EXT-X-CUE-OUT / IN の両方で書く配信がある（Unified Streaming など）。
+     * 同じセグメント・同じ向きなら1件とみなすため、CUE はセグメントの行まで数えるのを待つ
+     */
+    let rangeDirs = new Set();
+    let cues = [];
+    const flushCues = () => {
+      for (const c of cues) {
+        if (!rangeDirs.has(c.dir) && firstSeen(`pl|cue|${c.dir}|${msn}`)) countScte(data.scte.pl, [c.dir], c.label);
+      }
+      rangeDirs = new Set();
+      cues = [];
+    };
     /** 消費した最後の尺。プレイリスト単位の代表値・フォールバックとして残す */
     let lastDur = null;
 
@@ -480,15 +493,16 @@
       } else if (l.startsWith('#EXT-X-SKIP')) {
         msn += num(parseAttrs(l.slice(l.indexOf(':') + 1))['SKIPPED-SEGMENTS']) ?? 0;
       } else if (l.startsWith('#EXT-X-DATERANGE')) {
-        inspectDateRange(parseAttrs(l.slice(l.indexOf(':') + 1)));
+        const attrs = parseAttrs(l.slice(l.indexOf(':') + 1));
+        if (attrs['SCTE35-OUT']) rangeDirs.add('out');
+        if (attrs['SCTE35-IN']) rangeDirs.add('in');
+        inspectDateRange(attrs);
       } else if (/^#EXT-X-CUE-(OUT|IN)(:|$)/.test(l)) {
         // 標準外だが広く使われるタグ。継続を示す CUE-OUT-CONT は数えない
         const dir = l.startsWith('#EXT-X-CUE-OUT') ? 'out' : 'in';
         data.kinds.add('scte35');
         const dur = /^#EXT-X-CUE-OUT:(?:DURATION=)?([\d.]+)/.exec(l)?.[1];
-        if (firstSeen(`pl|cue|${dir}|${msn}`)) {
-          countScte(data.scte.pl, [dir], `${dir.toUpperCase()}（CUE-${dir.toUpperCase()}）${dur ? ` ${Number(dur).toFixed(1)}s` : ''}`);
-        }
+        cues.push({ dir, label: `${dir.toUpperCase()}（CUE-${dir.toUpperCase()}）${dur ? ` ${Number(dur).toFixed(1)}s` : ''}` });
       } else if (l.startsWith('#EXT-OATCLS-SCTE35:')) {
         // CUE-OUT に添えられる本体。数は CUE-OUT 側で数えるので、ここでは壊れていないかだけを見る
         data.kinds.add('scte35');
@@ -539,6 +553,7 @@
           const abs = new URL(l, url).href;
           entries.set(keyOf(abs, pendingRange?.len, pendingRange?.off), { kind: 'segment', dur: pending });
         } catch (_) {}
+        flushCues();
         msn++;
         if (pending != null) lastDur = pending;
         // #EXTINF を伴わない URI 行が続いても直前の尺を使い回さない
@@ -546,6 +561,7 @@
         pendingRange = null;
       }
     }
+    flushCues();
 
     // 差分更新を重ねたときは、古いものから捨てて大きさを保つ
     while (entries.size > MAX_INDEX) entries.delete(entries.keys().next().value);
