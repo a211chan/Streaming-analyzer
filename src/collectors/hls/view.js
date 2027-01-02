@@ -94,12 +94,27 @@
         partTarget: net.partTarget ?? null,
         targetLatency: net.targetLatency ?? null,
         segWaitMs: net.segWaitMs ?? null,
+        // 重畳データ
+        dataKinds: net.data ? net.data.kinds.join(' ') : null,
+        dataChecked: net.data?.checked ?? null,
+        dataUnreadable: net.data?.unreadable ?? null,
+        scteSeg: net.data?.scteSeg ?? null,
+        sctePl: net.data?.sctePl ?? null,
+        scteOut: net.data?.scteOut ?? null,
+        scteIn: net.data?.scteIn ?? null,
+        scteLast: net.data?.scteLast ?? null,
+        id3: net.data?.id3 ?? null,
+        id3Last: net.data?.id3Last ?? null,
+        dataErrors: net.data?.errors ?? null,
+        // 最初の1件目から数えたいので、前のサンプルが無ければ 0 からの増分とする
+        dataErrorDelta: net.data?.errors != null ? Math.max(0, net.data.errors - (prev?.dataErrors ?? 0)) : null,
       };
       h.samples.push(sample);
       // 直近60秒の回数。1サンプルの増分だと crit（2回）にほぼ届かないので窓で数える（#22）
       sample.stallWin = windowSum(h.samples, 'stallDelta', now);
       sample.freezeWin = windowSum(h.samples, 'freezeDelta', now);
       sample.errorWin = windowSum(h.samples, 'errorDelta', now);
+      sample.dataErrorWin = windowSum(h.samples, 'dataErrorDelta', now);
 
       const cutoff = now - ctx.cfg().historyMinutes * 60000;
       while (h.samples.length && h.samples[0].t < cutoff) h.samples.shift();
@@ -161,7 +176,9 @@
       const stallLv = level('stall', latest?.stallWin);
       const freezeLv = level('freeze', latest?.freezeWin);
       const errorLv = level('errors', latest?.errorWin);
-      const crit = [bufferLv, headroomLv, droppedLv, latencyLv, stallLv, freezeLv, errorLv].filter((l) => l === 'crit').length;
+      const dataLv = level('dataErrors', latest?.dataErrorWin);
+      const d = net.data;
+      const crit = [bufferLv, headroomLv, droppedLv, latencyLv, stallLv, freezeLv, errorLv, dataLv].filter((l) => l === 'crit').length;
 
       const mode = net.live === true ? (net.partTarget != null ? 'LL-HLS' : 'LIVE') : net.live === false ? 'VOD' : '';
       const variant =
@@ -203,6 +220,11 @@
         { key: 'switches', label: '切替', value: net.switches ? `${net.switches} 回` : null, field: 'switches' },
         { key: 'reload', label: 'PL再読込', value: net.live ? sec(net.plReloadSec) : null, field: 'plReloadSec' },
         { key: 'errors', label: 'HTTPエラー', value: net.errors ? `${net.errors} 件` : null, level: errorLv, field: 'errors' },
+        { key: 'data', label: 'データ', value: dataLabel(d) },
+        { key: 'scte35', label: 'SCTE-35', value: scteLabel(d) },
+        { key: 'scte35', label: '直近の信号', value: d?.scteLast },
+        { key: 'id3', label: 'ID3', value: d?.id3 ? `${d.id3} 件${d.id3Last ? ` · ${d.id3Last}` : ''}` : null },
+        { key: 'dataErrors', label: 'データ異常', value: d?.errors ? `${d.errors} 件` : null, level: dataLv, field: 'dataErrors' },
       ];
 
       const c = ctx.cfg();
@@ -285,6 +307,23 @@
     const kind = net.segKind === 'part' ? 'part ' : '';
     const wait = net.segWaitMs ? ` (+待ち ${Math.round(net.segWaitMs)} ms)` : '';
     return `${kind}${bytes(net.segBytes)} / ${Math.round(net.segMs)} ms${wait}`;
+  }
+
+  /** 見つかった種類。「無い」と「読めなかった」は意味が違うので分けて出す */
+  function dataLabel(d) {
+    if (!d) return null;
+    const names = globalThis.SA.registry.get('hls').dataKinds;
+    // DATERANGE は入れ物なので、中の信号（SCTE-35）が分かっていれば省く
+    const kinds = d.kinds.filter((k) => k !== 'daterange' || !d.kinds.includes('scte35'));
+    if (kinds.length) return kinds.map((k) => names[k]).join(' / ');
+    if (d.checked) return 'なし';
+    return d.unreadable ? '読み取れない形式（暗号化など）' : null;
+  }
+
+  /** セグメント内とプレイリストの数を並べる。片方にしか無ければ、変換の途中で落ちた手がかりになる */
+  function scteLabel(d) {
+    if (!d || !(d.scteSeg || d.sctePl)) return null;
+    return `映像内 ${d.scteSeg} / PL ${d.sctePl} · OUT ${d.scteOut} / IN ${d.scteIn}`;
   }
 
   function timesLabel(n, total) {

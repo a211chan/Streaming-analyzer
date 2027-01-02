@@ -55,6 +55,7 @@
     { key: 'stall', field: 'stalls', secField: 'stallSec', label: '再生停止（stall）', unit: '回' },
     { key: 'freeze', field: 'freezes', secField: 'freezeSec', label: 'フリーズ', unit: '回' },
     { key: 'errors', field: 'errors', label: 'HTTPエラー', unit: '件' },
+    { key: 'dataErrors', field: 'dataErrors', label: 'データ異常', unit: '件' },
   ];
 
   // ------------------------------------------------------------ 集計
@@ -137,7 +138,8 @@
         const vs = m.secField ? s[m.secField] : null;
         if (typeof v === 'number') {
           // 値が減ったらプレーヤーが作り直されたとみなし、その値を増分として足す
-          const d = prev == null ? 0 : v >= prev ? v - prev : v;
+          // データ異常は、最初のサンプルより前に取得したセグメントの分も数える
+          const d = prev == null ? (m.key === 'dataErrors' ? v : 0) : v >= prev ? v - prev : v;
           if (d > 0) {
             if (bg[i]) bgTotal += d;
             else total += d;
@@ -506,6 +508,13 @@
         text: `HTTPエラーが ${er.total} 件ありました。配信サーバーや CDN のログと時刻を突き合わせてください（イベント一覧に時刻があります）。`,
       });
     }
+    const de = p.counts.dataErrors;
+    if (de.level) {
+      out.push({
+        lv: de.level,
+        text: `重畳データの異常が ${de.total} 件ありました（SCTE-35 の CRC 不一致、または途中で切れた SCTE-35 / ID3）。エンコーダーやパッケージャーの出力を確認してください。`,
+      });
+    }
     return out.sort((a, b) => b.lv - a.lv);
   }
 
@@ -708,13 +717,13 @@
   function eventList(p) {
     const list = p.events;
     if (!list.length) {
-      return `<section><h2>イベント一覧</h2><p class="dim">停止・フリーズ・HTTPエラー・画質切替はありませんでした。</p></section>`;
+      return `<section><h2>イベント一覧</h2><p class="dim">停止・フリーズ・HTTPエラー・データ異常・画質切替はありませんでした。</p></section>`;
     }
-    const label = { stall: '再生停止', freeze: 'フリーズ', errors: 'HTTPエラー', up: '画質↑', down: '画質↓' };
-    const cls = { stall: 'crit', freeze: 'warn', errors: 'crit', up: '', down: 'warn' };
+    const label = { stall: '再生停止', freeze: 'フリーズ', errors: 'HTTPエラー', dataErrors: 'データ異常', up: '画質↑', down: '画質↓' };
+    const cls = { stall: 'crit', freeze: 'warn', errors: 'crit', dataErrors: 'warn', up: '', down: 'warn' };
     const detail = (e) => {
       if (e.kind === 'up' || e.kind === 'down') return `${bps(e.from.variantBps)}${e.from.variantRes ? ` ${e.from.variantRes}` : ''} → ${bps(e.to.variantBps)}${e.to.variantRes ? ` ${e.to.variantRes}` : ''}`;
-      if (e.kind === 'errors') return `${e.n} 件`;
+      if (e.kind === 'errors' || e.kind === 'dataErrors') return `${e.n} 件`;
       if (e.bg) return `${e.sec != null ? `${fix(e.sec, 1)} 秒　` : ''}裏タブ由来（判定対象外）`;
       return `${e.sec != null ? `${fix(e.sec, 1)} 秒` : ''}${e.cause ? `　推定原因: ${e.cause}` : ''}`;
     };
@@ -747,6 +756,7 @@
           <div><dt>TARGETDURATION</dt><dd>${p.targetDur != null ? `${p.targetDur} 秒` : '—'}</dd></div>
           ${p.live ? `<div><dt>プレイリスト再読込</dt><dd>${p.reload != null ? `${fix(p.reload, 1)} 秒（中央値）` : '—'}</dd></div>` : ''}
           <div><dt>DL速度</dt><dd>${esc(bps(p.dlMedian))}（中央値）</dd></div>
+          ${dataItems(p)}
         </dl>
         ${
           p.variants.length
@@ -764,6 +774,19 @@
             : ''
         }
       </section>`;
+  }
+
+  /** 重畳データ。累計で届くので最後の値を使う。この項目が無い古い履歴では何も出さない */
+  function dataItems(p) {
+    const s = p.samples.findLast((x) => x.dataChecked != null);
+    if (!s) return '';
+    const names = globalThis.SA.registry.get('hls').dataKinds;
+    const kinds = (s.dataKinds || '').split(' ').filter((k) => names[k]).map((k) => names[k]);
+    const none = s.dataChecked ? 'なし' : '調べられたセグメントがありません（暗号化など）';
+    const rows = [['重畳データ', kinds.join(' / ') || none]];
+    if (s.scteSeg || s.sctePl) rows.push(['SCTE-35', `映像内 ${s.scteSeg} 件 / プレイリスト ${s.sctePl} 件（OUT ${s.scteOut} / IN ${s.scteIn}）`]);
+    if (s.id3) rows.push(['ID3', `${s.id3} 件`]);
+    return rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('');
   }
 
   function conditions(p, session) {
@@ -793,6 +816,7 @@
       ['再生停止', th.stall, '回', '期間中の合計'],
       ['フリーズ', th.freeze, '回', '期間中の合計'],
       ['HTTPエラー', th.errors, '件', '期間中の合計'],
+      ['データ異常', th.dataErrors, '件', '期間中の合計（SCTE-35 / ID3）'],
     ];
     return `
       <section class="criteria">

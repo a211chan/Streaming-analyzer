@@ -61,6 +61,7 @@ src/
       def.js               … 表示項目・しきい値既定値・sanitize・レポート判定
     hls/
       inject.js            … MAIN world（fetch/XHR ラップ + m3u8 解析 + video）
+      data.js              … MAIN world（重畳データ SCTE-35 / ID3 の解析。inject.js の直前に読む）
       def.js
   content/bridge.js        … 共通の中継（コレクターの sanitize を呼ぶだけ）
   bg/sw.js                 … 共通の SW

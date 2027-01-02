@@ -12,6 +12,7 @@ __pycache__/
 test/stream/
 test/stream-fmp4/
 test/stream-ll/
+test/stream-data/
 
 # Chrome ウェブストア提出用 zip（scripts/package.sh で作り直せる）
 dist/

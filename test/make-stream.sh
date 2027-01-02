@@ -72,6 +72,9 @@ ffmpeg -hide_banner -loglevel error \
   -hls_segment_filename "$LL/part%04d.m4s" \
   "$LL/parts.m3u8"
 
+# 重畳データ（SCTE-35 / ID3 / KLV）入り。上で作ったセグメントに書き足す
+python3 "$HERE/make-data-stream.py"
+
 echo
 echo "生成しました: $OUT"
 find "$OUT" -name '*.m3u8' | sort | sed "s|$HERE/|  test/|"
